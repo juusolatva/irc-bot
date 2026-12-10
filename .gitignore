@@ -1,0 +1,11 @@
+# Build output
+/bin/
+/ircbot
+/ircbotctl
+
+# Local configuration (may contain channel keys or server passwords)
+/config.toml
+*.local.toml
+
+# Logs
+*.log
