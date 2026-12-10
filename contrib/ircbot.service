@@ -1,0 +1,37 @@
+# systemd user service for ircbot.
+#
+# Install:
+#   make build
+#   install -Dm755 bin/ircbot ~/.local/bin/ircbot
+#   install -Dm755 bin/ircbotctl ~/.local/bin/ircbotctl
+#   install -Dm600 config.example.toml ~/.config/ircbot/config.toml   # then edit
+#   install -Dm644 contrib/ircbot.service ~/.config/systemd/user/ircbot.service
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now ircbot
+#
+# Logs:    journalctl --user -u ircbot -f
+# Control: ircbotctl status
+#
+# To keep the bot running while you are logged out:
+#   loginctl enable-linger "$USER"
+
+[Unit]
+Description=IRC chatbot
+
+[Service]
+ExecStart=%h/.local/bin/ircbot -config %h/.config/ircbot/config.toml
+# Optional file with IRCBOT_SERVER_PASSWORD=... and IRCBOT_CHANNEL_KEY=...
+# lines (chmod 600), so secrets stay out of config.toml.
+EnvironmentFile=-%h/.config/ircbot/env
+Restart=on-failure
+RestartSec=60
+
+# Creates $XDG_RUNTIME_DIR/ircbot (mode 0700) for the control socket and
+# removes it when the service stops.
+RuntimeDirectory=ircbot
+RuntimeDirectoryMode=0700
+
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

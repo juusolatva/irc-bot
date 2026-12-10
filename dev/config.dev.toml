@@ -1,0 +1,30 @@
+# Configuration for the local Ergo test server (dev/docker-compose.yml).
+
+[server]
+host = "127.0.0.1"
+port = 6667
+tls = false               # Ergo's local cert is self-signed; plain text is fine on localhost
+reconnect_min = "5s"
+reconnect_max = "30s"
+
+[identity]
+nick = "kahvibot"
+alt_nicks = ["kahvibot_"]
+
+[channel]
+name = "#testi"
+rejoin_delay = "5s"
+
+[bot]
+listen_only = false       # safe here: it's a local test server
+
+[privacy]
+# The server host "127.0.0.1" is in the identity terms; that's expected.
+protect_system_identity = true
+
+[control]
+# Separate socket so a dev instance can run next to the real one.
+socket = "$XDG_RUNTIME_DIR/ircbot-dev/control.sock"
+
+[log]
+level = "debug"

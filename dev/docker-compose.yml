@@ -1,0 +1,24 @@
+# Local IRC server (Ergo) for testing the bot without touching IRCnet.
+#
+#   docker compose -f dev/docker-compose.yml up -d
+#   ./bin/ircbot -config dev/config.dev.toml
+#
+# Connect with any IRC client to 127.0.0.1:6667 (plain text) to talk to the
+# bot. Ports are bound to localhost only.
+#
+# Differences from IRCnet to keep in mind: Ergo only has "#" channels (no "!"
+# channels and no anonymous +a mode) and allows longer nicks. The anonymous
+# channel behaviour is covered by the Go tests instead.
+services:
+  ergo:
+    image: ghcr.io/ergochat/ergo:stable
+    init: true
+    ports:
+      - "127.0.0.1:6667:6667"
+      - "127.0.0.1:6697:6697"
+    volumes:
+      - ergo-data:/ircd
+    restart: "no"
+
+volumes:
+  ergo-data:
