@@ -6,7 +6,7 @@ channel using a local language model through an OpenAI-compatible API
 `+a` channels: the bot never refers to anyone by nick and never reveals its
 own nick or anything about its connection.
 
-**Status:** phase 1 (IRC framework) is done. The chatbot is phase 2.
+**Status:** the IRC framework and the chatbot both work. The bot speaks mainly Finnish and switches to English when the conversation is in English.
 
 ## Privacy design
 
@@ -14,7 +14,7 @@ The bot is meant to be an anonymous voice on the channel, so its persona must
 not be linkable to its nick, host or the machine it runs on. This is enforced
 in layers:
 
-1. **Handlers never see identities.** Channel events (`bot.Event`) carry only
+1. **Handlers and the language model never see identities.** Channel events (`bot.Event`) carry only
    the text and a timestamp, with no sender nick, user or host. The language
    model therefore can't learn or repeat anyone's identity, and it behaves the
    same on anonymous and ordinary channels.
@@ -84,6 +84,8 @@ no network port is opened.
 ircbotctl status
 ircbotctl say "moi kaikille"
 ircbotctl listen-only off
+ircbotctl chat on|off
+ircbotctl reload
 ```
 
 The protocol is newline-delimited JSON (see `internal/control/control.go`),
@@ -113,21 +115,57 @@ internal/irc/        IRC protocol: parsing, connection, flood control, reconnect
 internal/bot/        channel handling, member tracking, event dispatch, Say()
 internal/privacy/    outgoing text filter
 internal/control/    control socket server
+internal/chat/       chatbot: history, reply decisions, prompts, timing
+internal/llm/        OpenAI-compatible client with backend failover
 internal/config/     TOML configuration
 internal/irctest/    fake IRC server for tests
 ```
 
-## Roadmap: phase 2 (chatbot)
+## Chatbot
 
-- An OpenAI-compatible chat client (`/v1/chat/completions`) with configurable
-  base URL and model, for LM Studio or Ollama.
-- A rolling context of recent channel lines, with no sender names.
-- Deciding when to reply:
-  - a configurable wake word
-  - a base probability, raised for questions
-  - cooldowns and an hourly cap
-  - an optional yes/no check by the model
-- Mainly Finnish, occasionally English, following the channel.
-- Human-like reply delay.
-- Control socket additions: change settings at runtime, stream events to a
-  GUI.
+The chatbot (`internal/chat`) keeps the recent channel lines, without names,
+and decides for each message whether to reply. Several things can trigger a
+reply:
+
+- **A wake word** (`chat.wake_words`, set in the config): very likely to get
+  a reply. A word matches at its start, so Finnish inflections match too
+  ("kahvi" also matches "kahvia" and "kahville"). If a wake word arrives while
+  a reply is being prepared, the bot answers it afterwards.
+- **A follow-up:** one of the first two messages shortly after the bot spoke
+  (they are probably replies to it).
+- **A question** (a message with a `?`): somewhat likely.
+- **Any message:** a small random chance.
+
+Cooldowns and `max_replies_per_hour` keep the bot from talking too much. With
+`judge = true`, the model is also asked whether it wants to say anything, and
+it can decline to reply at any time. Replies wait a human-like "reading"
+and "typing" time before being sent.
+
+The model is asked through any OpenAI-compatible API (Ollama, LM Studio).
+Backends are tried in order, and one that fails is skipped for a while.
+Reasoning (`<think>` blocks, separate reasoning fields) never reaches the
+channel. Model output is cleaned into one plain line and then passes the
+privacy filter like everything else.
+
+The built-in persona is a casual Finnish IRC regular. Set `chat.persona_file`
+to replace it; the anonymity rules are always appended.
+
+Tuning without reconnecting to IRC:
+
+```sh
+$EDITOR config.toml
+ircbotctl reload          # or: kill -HUP <pid>; applies [chat], [llm] and the persona
+ircbotctl chat off        # stop replying, keep listening
+ircbotctl status          # includes reply counts, model latency and last error
+```
+
+**Tip:** Ollama unloads idle models after 5 minutes by default, and loading
+one again takes 30–50 s. To keep replies quick, set `OLLAMA_KEEP_ALIVE`
+(e.g. `1h`) on the Ollama server.
+
+## Ideas for later
+
+- Quiet hours.
+- A GUI connecting to the control socket, with live events streamed from the
+  bot.
+- Warming up the model when the bot joins the channel.

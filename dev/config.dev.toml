@@ -28,3 +28,30 @@ socket = "$XDG_RUNTIME_DIR/ircbot-dev/control.sock"
 
 [log]
 level = "debug"
+
+[llm]
+timeout = "2m"
+
+[[llm.backend]]
+name = "ollama"
+base_url = "http://llm.example.test:11434/v1"
+model = "gemma4:12b-it-qat"
+reasoning_effort = "none"
+
+[[llm.backend]]
+name = "lmstudio"
+base_url = "http://localhost:1234/v1"
+model = "google/gemma-4-12b"
+reasoning_effort = "none"
+
+[chat]
+enabled = true
+wake_words = ["kahvi"]
+# Chattier than in production, to make testing quicker.
+reply_chance = 0.2
+question_chance = 0.5
+cooldown = "30s"
+short_cooldown = "5s"
+max_replies_per_hour = 60
+min_delay = "1s"
+max_delay = "10s"
