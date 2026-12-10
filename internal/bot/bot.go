@@ -1,0 +1,496 @@
+// Package bot connects the IRC client to channel handlers. It joins the
+// configured channel, tracks its members (for nick filtering), hides sender
+// identities from handlers, and sends replies through the privacy filter.
+package bot
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"os"
+	"os/user"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"ircbot/internal/config"
+	"ircbot/internal/irc"
+	"ircbot/internal/privacy"
+)
+
+const (
+	eventQueueSize = 256
+	// prefixReserve is room left in each line for the "nick!user@host"
+	// prefix the server adds when relaying our message to others.
+	prefixReserve = 100
+)
+
+// Bot is the IRC bot. Create it with New and start it with Run.
+type Bot struct {
+	cfg      *config.Config
+	log      *slog.Logger
+	client   *irc.Client
+	scrubber *privacy.Scrubber
+	handlers []Handler
+	events   chan Event
+	started  time.Time
+
+	listenOnly atomic.Bool
+	sent       atomic.Int64
+	filtered   atomic.Int64
+	dropped    atomic.Int64
+
+	mu          sync.Mutex
+	ctx         context.Context
+	joined      bool
+	anonymous   bool
+	members     map[string]string // folded nick -> nick
+	rejoinTimer *time.Timer
+	lastEvent   time.Time
+}
+
+// New creates a bot. Handlers receive channel events in the order given.
+func New(cfg *config.Config, log *slog.Logger, handlers ...Handler) *Bot {
+	b := &Bot{
+		cfg:      cfg,
+		log:      log,
+		scrubber: privacy.NewScrubber(cfg.Privacy.MemberNickPolicy, cfg.Privacy.MinNickLength),
+		handlers: handlers,
+		events:   make(chan Event, eventQueueSize),
+		members:  make(map[string]string),
+	}
+	b.listenOnly.Store(cfg.Bot.ListenOnly)
+	b.client = irc.NewClient(irc.Config{
+		Host:           cfg.Server.Host,
+		Port:           cfg.Server.Port,
+		TLS:            cfg.Server.TLS,
+		Password:       cfg.Server.Password,
+		Nick:           cfg.Identity.Nick,
+		AltNicks:       cfg.Identity.AltNicks,
+		Username:       cfg.Identity.Username,
+		Realname:       cfg.Identity.Realname,
+		ConnectTimeout: cfg.Server.ConnectTimeout,
+		PingInterval:   cfg.Server.PingInterval,
+		PingTimeout:    cfg.Server.PingTimeout,
+		ReconnectMin:   cfg.Server.ReconnectMin,
+		ReconnectMax:   cfg.Server.ReconnectMax,
+		FloodBurst:     cfg.Flood.Burst,
+		FloodInterval:  cfg.Flood.Interval,
+		Logger:         log.With("component", "irc"),
+	}, b)
+	b.initIdentityTerms()
+	return b
+}
+
+// initIdentityTerms registers everything the bot must never say.
+func (b *Bot) initIdentityTerms() {
+	id := b.cfg.Identity
+	b.scrubber.SetIdentity("config-nick", append([]string{id.Nick}, id.AltNicks...)...)
+	b.scrubber.SetIdentity("config-user", nonDefault(id.Username, config.Default().Identity.Username))
+	b.scrubber.SetIdentity("config-realname", nonDefault(id.Realname, config.Default().Identity.Realname))
+	b.scrubber.SetIdentity("config-server", b.cfg.Server.Host)
+	b.scrubber.SetIdentity("extra", b.cfg.Privacy.ExtraTerms...)
+
+	if b.cfg.Privacy.ProtectSystemIdentity {
+		var terms []string
+		if h, err := os.Hostname(); err == nil {
+			short, _, _ := strings.Cut(h, ".")
+			terms = append(terms, h, short)
+		}
+		if u, err := user.Current(); err == nil {
+			terms = append(terms, u.Username)
+		}
+		b.scrubber.SetIdentity("system", terms...)
+	}
+}
+
+// nonDefault returns v unless it equals the generic default, which is not
+// identifying and would only cause false positives ("irc" is a common word).
+func nonDefault(v, def string) string {
+	if strings.TrimPrefix(v, "~") == def {
+		return ""
+	}
+	return v
+}
+
+// Run connects and serves until ctx is cancelled.
+func (b *Bot) Run(ctx context.Context) error {
+	b.mu.Lock()
+	b.ctx = ctx
+	b.started = time.Now()
+	b.mu.Unlock()
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		b.dispatch(ctx)
+	}()
+
+	err := b.client.Run(ctx, b.cfg.Bot.QuitMessage)
+
+	b.mu.Lock()
+	if b.rejoinTimer != nil {
+		b.rejoinTimer.Stop()
+	}
+	b.mu.Unlock()
+	wg.Wait()
+	if errors.Is(err, context.Canceled) {
+		return nil
+	}
+	return err
+}
+
+func (b *Bot) dispatch(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case ev := <-b.events:
+			for _, h := range b.handlers {
+				h.HandleEvent(ctx, ev, b)
+			}
+		}
+	}
+}
+
+func (b *Bot) emit(kind EventKind, text string) {
+	ev := Event{Kind: kind, Text: text, Time: time.Now()}
+	select {
+	case b.events <- ev:
+	default:
+		b.dropped.Add(1)
+		b.log.Warn("event queue full, dropping event", "kind", kind)
+	}
+}
+
+// SetListenOnly turns listen-only mode on or off at runtime.
+func (b *Bot) SetListenOnly(on bool) {
+	b.listenOnly.Store(on)
+	b.log.Info("listen-only mode changed", "listen_only", on)
+}
+
+// ListenOnly reports whether listen-only mode is on.
+func (b *Bot) ListenOnly() bool { return b.listenOnly.Load() }
+
+// Say sends text to the channel through the privacy filter. See Responder.
+func (b *Bot) Say(text string) (string, error) {
+	b.mu.Lock()
+	joined := b.joined
+	members := make([]string, 0, len(b.members))
+	for _, n := range b.members {
+		members = append(members, n)
+	}
+	b.mu.Unlock()
+
+	res := b.scrubber.Clean(text, members)
+	if res.Dropped {
+		b.filtered.Add(1)
+		b.log.Warn("reply dropped by privacy filter", "reason", res.Reason)
+		return "", ErrFiltered
+	}
+	if res.Reason != "" {
+		b.log.Info("reply modified by privacy filter", "reason", res.Reason)
+	}
+
+	channel := b.cfg.Channel.Name
+	maxBytes := irc.MaxLineBytes - 2 - len("PRIVMSG "+channel+" :") - prefixReserve
+	chunks := irc.SplitText(res.Text, maxBytes)
+	if len(chunks) > b.cfg.Bot.MaxLines {
+		b.log.Info("reply truncated", "lines", len(chunks), "max_lines", b.cfg.Bot.MaxLines)
+		chunks = chunks[:b.cfg.Bot.MaxLines]
+	}
+	out := strings.Join(chunks, " ")
+
+	if b.listenOnly.Load() {
+		b.log.Info("listen-only, would say", "text", out)
+		return out, ErrListenOnly
+	}
+	if !joined {
+		return "", ErrNotJoined
+	}
+	for _, c := range chunks {
+		if err := b.client.Privmsg(channel, c); err != nil {
+			return "", err
+		}
+	}
+	b.sent.Add(1)
+	b.emit(EventOwn, out)
+	return out, nil
+}
+
+// Status is a snapshot of the bot's state for the control interface.
+type Status struct {
+	Connected     bool      `json:"connected"`
+	Nick          string    `json:"nick"`
+	Server        string    `json:"server"`
+	Channel       string    `json:"channel"`
+	Joined        bool      `json:"joined"`
+	Anonymous     bool      `json:"anonymous_channel"`
+	Members       int       `json:"members_known"`
+	ListenOnly    bool      `json:"listen_only"`
+	Sent          int64     `json:"messages_sent"`
+	Filtered      int64     `json:"messages_filtered"`
+	DroppedEvents int64     `json:"events_dropped"`
+	Started       time.Time `json:"started"`
+	LastActivity  time.Time `json:"last_channel_activity,omitzero"`
+}
+
+// Status returns the current state.
+func (b *Bot) Status() Status {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return Status{
+		Connected:     b.client.Registered(),
+		Nick:          b.client.Nick(),
+		Server:        b.client.ServerName(),
+		Channel:       b.cfg.Channel.Name,
+		Joined:        b.joined,
+		Anonymous:     b.anonymous,
+		Members:       len(b.members),
+		ListenOnly:    b.listenOnly.Load(),
+		Sent:          b.sent.Load(),
+		Filtered:      b.filtered.Load(),
+		DroppedEvents: b.dropped.Load(),
+		Started:       b.started,
+		LastActivity:  b.lastEvent,
+	}
+}
+
+// HandleDisconnect implements irc.Handler.
+func (b *Bot) HandleDisconnect(_ *irc.Client, _ error) {
+	b.mu.Lock()
+	wasJoined := b.joined
+	b.joined = false
+	b.members = make(map[string]string)
+	if b.rejoinTimer != nil {
+		b.rejoinTimer.Stop()
+		b.rejoinTimer = nil
+	}
+	b.mu.Unlock()
+	if wasJoined {
+		b.emit(EventLeft, "")
+	}
+}
+
+// HandleMessage implements irc.Handler.
+func (b *Bot) HandleMessage(c *irc.Client, m *irc.Message) {
+	src := m.Source()
+	switch m.Command {
+	case "001":
+		b.onWelcome(c, m)
+	case "JOIN":
+		b.onJoin(c, src, m.Param(0))
+	case "PART":
+		b.onLeave(c, src.Nick, m.Param(0), false)
+	case "KICK":
+		b.onLeave(c, m.Param(1), m.Param(0), true)
+	case "QUIT":
+		b.removeMember(src.Nick)
+	case "NICK":
+		b.onNick(c, src.Nick, m.Param(0))
+	case "353": // RPL_NAMREPLY: <me> <type> <channel> :<names>
+		b.onNames(c, m.Param(2), m.Trailing())
+	case "366": // RPL_ENDOFNAMES: we are on the channel
+		if b.isOurChannel(m.Param(1)) {
+			b.markJoined()
+		}
+	case "403", "405", "437", "471", "473", "474", "475", "476", "477":
+		if b.isOurChannel(m.Param(1)) {
+			b.log.Warn("cannot join channel", "code", m.Command, "reason", m.Trailing(),
+				"retry_in", b.cfg.Channel.RejoinDelay)
+			b.scheduleRejoin()
+		}
+	case "PRIVMSG":
+		b.onPrivmsg(c, src, m.Param(0), m.Trailing())
+	case "NOTICE":
+		// Never reply to notices; nothing to do.
+	}
+}
+
+func (b *Bot) onWelcome(c *irc.Client, m *irc.Message) {
+	b.scrubber.SetIdentity("nick", c.Nick())
+	b.scrubber.SetIdentity("server", m.Prefix)
+	// "Welcome to the Internet Relay Network nick!user@host" reveals how the
+	// server sees us; never repeat any of it.
+	if fields := strings.Fields(m.Trailing()); len(fields) > 0 {
+		if s := irc.ParseSource(fields[len(fields)-1]); s.Host != "" {
+			b.scrubber.SetIdentity("welcome-host", nonDefault(s.User, config.Default().Identity.Username), s.Host)
+		}
+	}
+	_ = c.Send(irc.NewMessage("MODE", c.Nick(), "+i"))
+	b.join()
+}
+
+func (b *Bot) join() {
+	params := []string{b.cfg.Channel.Name}
+	if b.cfg.Channel.Key != "" {
+		params = append(params, b.cfg.Channel.Key)
+	}
+	b.log.Info("joining channel", "channel", b.cfg.Channel.Name)
+	if err := b.client.Send(irc.NewMessage("JOIN", params...)); err != nil {
+		b.log.Warn("join failed", "err", err)
+	}
+}
+
+func (b *Bot) scheduleRejoin() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.rejoinTimer != nil || (b.ctx != nil && b.ctx.Err() != nil) {
+		return
+	}
+	b.rejoinTimer = time.AfterFunc(b.cfg.Channel.RejoinDelay, func() {
+		b.mu.Lock()
+		b.rejoinTimer = nil
+		joined := b.joined
+		b.mu.Unlock()
+		if !joined && b.client.Registered() {
+			b.join()
+		}
+	})
+}
+
+func (b *Bot) isOurChannel(name string) bool {
+	return irc.EqualFold(name, b.cfg.Channel.Name)
+}
+
+func (b *Bot) markJoined() {
+	b.mu.Lock()
+	was := b.joined
+	b.joined = true
+	b.mu.Unlock()
+	if !was {
+		b.log.Info("joined channel", "channel", b.cfg.Channel.Name)
+		b.emit(EventJoined, "")
+	}
+}
+
+func (b *Bot) onJoin(c *irc.Client, src irc.Source, channel string) {
+	if !b.isOurChannel(channel) {
+		return
+	}
+	if c.IsMe(src.Nick) {
+		// Our own JOIN shows how others see us on non-anonymous channels.
+		b.scrubber.SetIdentity("join-host", nonDefault(src.User, config.Default().Identity.Username), src.Host)
+		b.mu.Lock()
+		b.members = make(map[string]string)
+		b.mu.Unlock()
+		b.markJoined()
+		return
+	}
+	b.addMember(src.Nick)
+}
+
+func (b *Bot) onLeave(c *irc.Client, nick, channel string, kicked bool) {
+	if !b.isOurChannel(channel) {
+		return
+	}
+	if !c.IsMe(nick) {
+		b.removeMember(nick)
+		return
+	}
+	b.mu.Lock()
+	b.joined = false
+	b.members = make(map[string]string)
+	b.mu.Unlock()
+	b.emit(EventLeft, "")
+	if kicked {
+		b.log.Warn("kicked from channel", "rejoin_in", b.cfg.Channel.RejoinDelay)
+		b.scheduleRejoin()
+	} else {
+		b.log.Info("left channel")
+	}
+}
+
+func (b *Bot) onNick(c *irc.Client, oldNick, newNick string) {
+	// The client has already updated its own nick when this runs.
+	if c.IsMe(newNick) {
+		b.scrubber.SetIdentity("nick", newNick)
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if _, ok := b.members[irc.FoldCase(oldNick)]; ok {
+		delete(b.members, irc.FoldCase(oldNick))
+		b.members[irc.FoldCase(newNick)] = newNick
+	}
+}
+
+func (b *Bot) onNames(c *irc.Client, channel, names string) {
+	if !b.isOurChannel(channel) {
+		return
+	}
+	for _, n := range strings.Fields(names) {
+		n = strings.TrimLeft(n, "@+%&~")
+		if !c.IsMe(n) {
+			b.addMember(n)
+		}
+	}
+}
+
+// isAnonymousSource reports whether a message comes through an IRCnet
+// anonymous (+a) channel, where every sender is "anonymous!anonymous@anonymous.".
+func isAnonymousSource(s irc.Source) bool {
+	return strings.EqualFold(s.Nick, "anonymous") && strings.EqualFold(s.User, "anonymous")
+}
+
+func (b *Bot) addMember(nick string) {
+	if nick == "" || strings.EqualFold(nick, "anonymous") {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.members[irc.FoldCase(nick)] = nick
+}
+
+func (b *Bot) removeMember(nick string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.members, irc.FoldCase(nick))
+}
+
+func (b *Bot) onPrivmsg(c *irc.Client, src irc.Source, target, text string) {
+	if !b.isOurChannel(target) {
+		if c.IsMe(target) {
+			// Answering private messages could link the nick to the channel
+			// persona, so they are always ignored.
+			b.log.Info("ignored private message")
+		}
+		return
+	}
+
+	kind := EventMessage
+	if strings.HasPrefix(text, "\x01") {
+		inner := strings.Trim(text, "\x01")
+		if !strings.HasPrefix(inner, "ACTION ") {
+			return // CTCP request to the channel: ignore
+		}
+		kind = EventAction
+		text = strings.TrimPrefix(inner, "ACTION ")
+	}
+
+	b.mu.Lock()
+	b.lastEvent = time.Now()
+	if isAnonymousSource(src) && !b.anonymous {
+		b.anonymous = true
+		b.log.Info("channel is anonymous (+a)")
+	}
+	b.mu.Unlock()
+
+	b.emit(kind, text)
+}
+
+// MemberNicks returns the known nicks on the channel, sorted. Intended for
+// tests and diagnostics only; never pass these to a language model.
+func (b *Bot) MemberNicks() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var nicks []string
+	for _, n := range b.members {
+		nicks = append(nicks, n)
+	}
+	slices.Sort(nicks)
+	return nicks
+}

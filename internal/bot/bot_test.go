@@ -1,0 +1,298 @@
+package bot
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"reflect"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"ircbot/internal/config"
+	"ircbot/internal/irctest"
+)
+
+type eventRecorder struct {
+	mu     sync.Mutex
+	events []Event
+}
+
+func (r *eventRecorder) HandleEvent(_ context.Context, ev Event, _ Responder) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.events = append(r.events, ev)
+}
+
+func (r *eventRecorder) snapshot() []Event {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.events)
+}
+
+func (r *eventRecorder) waitKind(t *testing.T, kind EventKind, n int) []Event {
+	t.Helper()
+	var got []Event
+	irctest.WaitFor(t, func() bool {
+		got = got[:0]
+		for _, ev := range r.snapshot() {
+			if ev.Kind == kind {
+				got = append(got, ev)
+			}
+		}
+		return len(got) >= n
+	})
+	return got
+}
+
+func testConfig(port int) *config.Config {
+	cfg := config.Default()
+	cfg.Server.Host = "127.0.0.1"
+	cfg.Server.Port = port
+	cfg.Server.TLS = false
+	cfg.Server.ReconnectMin = 50 * time.Millisecond
+	cfg.Server.ReconnectMax = 100 * time.Millisecond
+	cfg.Identity.Nick = "kahvibot"
+	cfg.Channel.Name = "!ABCDEkahvi"
+	cfg.Channel.Key = "avain"
+	cfg.Channel.RejoinDelay = 50 * time.Millisecond
+	cfg.Flood.Interval = time.Millisecond
+	cfg.Bot.ListenOnly = false
+	cfg.Privacy.ProtectSystemIdentity = false
+	cfg.Privacy.ExtraTerms = []string{"Meikäläinen"}
+	return &cfg
+}
+
+// startBot runs a bot against a fake server. Use connect to complete
+// registration and the channel join.
+func startBot(t *testing.T, cfg *config.Config) (*Bot, *eventRecorder) {
+	t.Helper()
+	rec := &eventRecorder{}
+	b := New(cfg, slog.New(slog.DiscardHandler), rec)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); _ = b.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("bot did not stop")
+		}
+	})
+	return b, rec
+}
+
+func connect(t *testing.T, srv *irctest.Server, b *Bot, rec *eventRecorder) *irctest.Conn {
+	t.Helper()
+	conn := srv.Accept()
+	conn.Expect("USER")
+	conn.Welcome("kahvibot")
+	conn.Expect("MODE kahvibot +i")
+	if got := conn.Expect("JOIN"); got != "JOIN !ABCDEkahvi avain" {
+		t.Fatalf("join line = %q", got)
+	}
+	conn.Send(
+		":kahvibot!~tbuser@dsl-10-1-2-3.example-isp.test JOIN !ABCDEkahvi",
+		":irc.test 353 kahvibot = !ABCDEkahvi :kahvibot @Pekka +liisa_",
+		":irc.test 366 kahvibot !ABCDEkahvi :End of NAMES list",
+	)
+	rec.waitKind(t, EventJoined, 1)
+	irctest.WaitFor(t, func() bool { return len(b.MemberNicks()) == 2 })
+	return conn
+}
+
+func setup(t *testing.T, mutate func(*config.Config)) (*Bot, *irctest.Conn, *eventRecorder) {
+	t.Helper()
+	srv := irctest.NewServer(t)
+	cfg := testConfig(srv.Port())
+	if mutate != nil {
+		mutate(cfg)
+	}
+	b, rec := startBot(t, cfg)
+	return b, connect(t, srv, b, rec), rec
+}
+
+func TestJoinAndMembers(t *testing.T) {
+	b, conn, _ := setup(t, nil)
+	if got := b.MemberNicks(); !reflect.DeepEqual(got, []string{"Pekka", "liisa_"}) {
+		t.Errorf("members = %q", got)
+	}
+
+	conn.Send(
+		":Matti!m@h JOIN !ABCDEkahvi",
+		":Pekka!p@h NICK Pekka2",
+		":liisa_!l@h PART !ABCDEkahvi :bye",
+		":anonymous!anonymous@anonymous. JOIN !ABCDEkahvi",
+	)
+	want := []string{"Matti", "Pekka2"}
+	irctest.WaitFor(t, func() bool { return reflect.DeepEqual(b.MemberNicks(), want) })
+
+	conn.Send(":Matti!m@h QUIT :gone")
+	irctest.WaitFor(t, func() bool { return reflect.DeepEqual(b.MemberNicks(), []string{"Pekka2"}) })
+
+	st := b.Status()
+	if !st.Connected || !st.Joined || st.Channel != "!ABCDEkahvi" {
+		t.Errorf("status = %+v", st)
+	}
+}
+
+func TestEventsHaveNoSenderAndIgnoreCTCP(t *testing.T) {
+	b, conn, rec := setup(t, nil)
+
+	conn.Send(
+		":anonymous!anonymous@anonymous. PRIVMSG !ABCDEkahvi :moi kaikille",
+		":anonymous!anonymous@anonymous. PRIVMSG !abcdekahvi :\x01ACTION keittää kahvia\x01",
+		":Pekka!p@h PRIVMSG !ABCDEkahvi :\x01VERSION\x01",
+		":Pekka!p@h PRIVMSG kahvibot :\x01VERSION\x01",
+		":Pekka!p@h PRIVMSG kahvibot :mikä kanava tämä on?",
+		":Pekka!p@h NOTICE kahvibot :hei",
+		":Pekka!p@h PRIVMSG #other :ei meille",
+	)
+
+	msgs := rec.waitKind(t, EventMessage, 1)
+	acts := rec.waitKind(t, EventAction, 1)
+	if msgs[0].Text != "moi kaikille" {
+		t.Errorf("message text = %q", msgs[0].Text)
+	}
+	if acts[0].Text != "keittää kahvia" {
+		t.Errorf("action text = %q", acts[0].Text)
+	}
+
+	// Nothing is sent back: no CTCP replies, no private-message replies.
+	conn.ExpectNothing(200 * time.Millisecond)
+
+	time.Sleep(50 * time.Millisecond)
+	if n := len(rec.waitKind(t, EventMessage, 1)); n != 1 {
+		t.Errorf("got %d message events, want 1 (others must be ignored)", n)
+	}
+	if !b.Status().Anonymous {
+		t.Error("anonymous channel not detected")
+	}
+}
+
+func TestSay(t *testing.T) {
+	b, conn, rec := setup(t, nil)
+
+	sent, err := b.Say("  hyvää\nhuomenta  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sent != "hyvää huomenta" {
+		t.Errorf("sent = %q", sent)
+	}
+	conn.Expect("PRIVMSG !ABCDEkahvi :hyvää huomenta")
+	if own := rec.waitKind(t, EventOwn, 1); own[0].Text != "hyvää huomenta" {
+		t.Errorf("own event text = %q", own[0].Text)
+	}
+}
+
+func TestSayPrivacyFilter(t *testing.T) {
+	b, conn, _ := setup(t, nil)
+
+	blocked := map[string]string{
+		"own nick":          "minä olen KahviBot",
+		"username from 001": "käyttäjäni on tbuser",
+		"host from 001":     "olen dsl-10-1-2-3.example-isp.test",
+		"server name":       "palvelin on irc.test",
+		"ip address":        "yhteys 192.0.2.44",
+		"member nick":       "pekka on oikeassa",
+		"extra term":        "Meikäläinen tässä",
+		"configured host":   "127.0.0.1 on localhost",
+	}
+	for name, text := range blocked {
+		if _, err := b.Say(text); !errors.Is(err, ErrFiltered) {
+			t.Errorf("%s: Say(%q) err = %v, want ErrFiltered", name, text, err)
+		}
+	}
+	conn.ExpectNothing(200 * time.Millisecond)
+	if b.Status().Filtered != int64(len(blocked)) {
+		t.Errorf("filtered count = %d", b.Status().Filtered)
+	}
+}
+
+func TestSayListenOnly(t *testing.T) {
+	b, conn, rec := setup(t, func(c *config.Config) { c.Bot.ListenOnly = true })
+
+	sent, err := b.Say("tämä jää sanomatta")
+	if !errors.Is(err, ErrListenOnly) || sent != "tämä jää sanomatta" {
+		t.Errorf("Say = %q, %v; want text and ErrListenOnly", sent, err)
+	}
+	conn.ExpectNothing(200 * time.Millisecond)
+	if len(rec.snapshot()) != 1 { // only the join event
+		t.Errorf("unexpected events: %+v", rec.snapshot())
+	}
+
+	b.SetListenOnly(false)
+	if _, err := b.Say("nyt puhun"); err != nil {
+		t.Fatal(err)
+	}
+	conn.Expect("PRIVMSG !ABCDEkahvi :nyt puhun")
+}
+
+func TestSayMaxLines(t *testing.T) {
+	b, conn, _ := setup(t, func(c *config.Config) { c.Bot.MaxLines = 2 })
+
+	long := ""
+	for i := 0; i < 300; i++ {
+		long += "sana "
+	}
+	sent, err := b.Say(long)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := conn.Expect("PRIVMSG")
+	second := conn.Expect("PRIVMSG")
+	conn.ExpectNothing(200 * time.Millisecond)
+	for _, l := range []string{first, second} {
+		if len(l)+2+prefixReserve > 512 {
+			t.Errorf("line too long once relayed: %d bytes", len(l))
+		}
+	}
+	if len(sent) >= len(long)-1 {
+		t.Error("reply was not truncated")
+	}
+}
+
+func TestKickRejoin(t *testing.T) {
+	b, conn, rec := setup(t, nil)
+
+	conn.Send(":Pekka!p@h KICK !ABCDEkahvi kahvibot :pois")
+	rec.waitKind(t, EventLeft, 1)
+	if b.Status().Joined {
+		t.Error("still marked joined after kick")
+	}
+	if _, err := b.Say("hei"); !errors.Is(err, ErrNotJoined) {
+		t.Errorf("Say after kick err = %v, want ErrNotJoined", err)
+	}
+	conn.Expect("JOIN !ABCDEkahvi avain")
+}
+
+func TestCannotJoinRetries(t *testing.T) {
+	srv := irctest.NewServer(t)
+	cfg := testConfig(srv.Port())
+	startBot(t, cfg)
+	conn := srv.Accept()
+	conn.Expect("USER")
+	conn.Welcome("kahvibot")
+	conn.Expect("JOIN !ABCDEkahvi")
+	conn.Send(":irc.test 474 kahvibot !ABCDEkahvi :Cannot join channel (+b)")
+	conn.Expect("JOIN !ABCDEkahvi")
+}
+
+func TestReconnectRejoins(t *testing.T) {
+	srv := irctest.NewServer(t)
+	cfg := testConfig(srv.Port())
+	b, rec := startBot(t, cfg)
+	conn := connect(t, srv, b, rec)
+
+	conn.Raw.Close()
+	rec.waitKind(t, EventLeft, 1)
+	if len(b.MemberNicks()) != 0 {
+		t.Error("members not cleared on disconnect")
+	}
+	connect(t, srv, b, rec)
+	rec.waitKind(t, EventJoined, 2)
+}
