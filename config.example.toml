@@ -73,3 +73,67 @@ enabled = true
 [log]
 level = "info"             # debug logs every protocol line
 format = "text"            # or "json"
+
+# ---------------------------------------------------------------------------
+# Chatbot
+# ---------------------------------------------------------------------------
+
+[llm]
+timeout = "2m"             # per request; the first one may include loading the model
+temperature = 0.8
+max_tokens = 200
+retry_after = "1m"         # skip a failed backend for this long
+
+# OpenAI-compatible servers, tried in order: the first one that works answers.
+# The API key can also come from IRCBOT_LLM_API_KEY (local servers need none).
+[[llm.backend]]
+name = "ollama"
+base_url = "http://localhost:11434/v1"
+model = "gemma4:12b-it-qat"
+reasoning_effort = "none"  # turn "thinking" off; it only adds delay here
+
+[[llm.backend]]
+name = "lmstudio"
+base_url = "http://localhost:1234/v1"
+model = "google/gemma-4-12b"
+reasoning_effort = "none"  # without this, LM Studio's Gemma may think until max_tokens and say nothing
+
+[chat]
+# Reply at all. Can be toggled at runtime: ircbotctl chat on|off
+enabled = true
+
+# Words that make the bot likely to answer. Matched at the start of a word,
+# case-insensitively, so inflected forms match ("kahvi" -> "kahvia", "kahville").
+# Phrases with spaces are matched as-is. The model is told it is addressed
+# with these words. Don't use the bot's nick here.
+wake_words = ["kahvi"]
+
+# Chances of replying (0.0 - 1.0):
+reply_chance = 0.03        # any message
+question_chance = 0.15     # a message with a question mark
+wake_word_chance = 0.9     # a message with a wake word
+follow_up_chance = 0.4     # one of the first two messages after the bot spoke...
+follow_up_window = "2m"    # ...within this time
+
+cooldown = "5m"            # minimum time between random/question replies
+short_cooldown = "20s"     # minimum time between wake-word and follow-up replies
+max_replies_per_hour = 8
+
+# What the model sees: recent channel lines, without any names.
+history_lines = 30
+history_max_age = "1h"
+
+# Human-like timing: wait ~min_delay "reading", then "type" at typing_speed
+# characters per second, never more than max_delay in total.
+min_delay = "4s"
+max_delay = "45s"
+typing_speed = 7
+max_reply_chars = 300
+
+# Ask the model first whether it wants to say anything (random and question
+# triggers only). Makes the bot quieter and more selective; costs an extra call.
+judge = false
+
+# Replace the built-in persona with your own text (relative to this file).
+# The anonymity and formatting rules are always added after it.
+# persona_file = "persona.txt"

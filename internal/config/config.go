@@ -32,6 +32,8 @@ type Config struct {
 	Privacy  Privacy  `toml:"privacy"`
 	Control  Control  `toml:"control"`
 	Log      Log      `toml:"log"`
+	LLM      LLM      `toml:"llm"`
+	Chat     Chat     `toml:"chat"`
 }
 
 type Server struct {
@@ -117,6 +119,8 @@ func Default() Config {
 		},
 		Control: Control{Enabled: true, Socket: DefaultSocketPath()},
 		Log:     Log{Level: "info", Format: "text"},
+		LLM:     defaultLLM(),
+		Chat:    defaultChat(),
 	}
 }
 
@@ -150,6 +154,9 @@ func Load(path string) (*Config, []string, error) {
 		cfg.Channel.Key = v
 	}
 	cfg.Control.Socket = os.ExpandEnv(cfg.Control.Socket)
+	if err := cfg.loadChat(path); err != nil {
+		return nil, nil, fmt.Errorf("invalid config %s: %w", path, err)
+	}
 
 	if err := cfg.Validate(); err != nil {
 		return nil, nil, fmt.Errorf("invalid config %s: %w", path, err)
@@ -206,6 +213,7 @@ func (c *Config) Validate() error {
 	if !slices.Contains([]string{"text", "json"}, c.Log.Format) {
 		add("log.format must be text or json")
 	}
+	c.validateChat(add)
 	return errors.Join(errs...)
 }
 

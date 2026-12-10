@@ -1,0 +1,200 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// EnvLLMAPIKey is used as the API key for backends that don't set one.
+const EnvLLMAPIKey = "IRCBOT_LLM_API_KEY"
+
+// maxPersonaBytes limits the persona file size; it goes into every prompt.
+const maxPersonaBytes = 16 * 1024
+
+type LLM struct {
+	// Timeout covers one request, including loading the model on first use.
+	Timeout     time.Duration `toml:"timeout"`
+	Temperature float64       `toml:"temperature"`
+	MaxTokens   int           `toml:"max_tokens"`
+	// RetryAfter is how long a failed backend is skipped before trying it again.
+	RetryAfter time.Duration `toml:"retry_after"`
+	Backends   []LLMBackend  `toml:"backend"`
+}
+
+type LLMBackend struct {
+	Name    string `toml:"name"`
+	BaseURL string `toml:"base_url"` // e.g. http://localhost:11434/v1
+	Model   string `toml:"model"`
+	APIKey  string `toml:"api_key"`
+	// ReasoningEffort is sent as reasoning_effort when set. "none" turns
+	// thinking off on Ollama and LM Studio for models that allow it.
+	ReasoningEffort string `toml:"reasoning_effort"`
+}
+
+type Chat struct {
+	Enabled bool `toml:"enabled"`
+
+	// WakeWords make a reply likely. Matched case-insensitively at the start
+	// of a word, so Finnish inflections match too ("kahvi" matches "kahvia").
+	WakeWords []string `toml:"wake_words"`
+
+	ReplyChance    float64       `toml:"reply_chance"`     // any message
+	QuestionChance float64       `toml:"question_chance"`  // message with '?'
+	WakeWordChance float64       `toml:"wake_word_chance"` // message with a wake word
+	FollowUpChance float64       `toml:"follow_up_chance"` // shortly after the bot spoke
+	FollowUpWindow time.Duration `toml:"follow_up_window"`
+
+	Cooldown          time.Duration `toml:"cooldown"`       // between random replies
+	ShortCooldown     time.Duration `toml:"short_cooldown"` // for wake words and follow-ups
+	MaxRepliesPerHour int           `toml:"max_replies_per_hour"`
+
+	HistoryLines  int           `toml:"history_lines"`
+	HistoryMaxAge time.Duration `toml:"history_max_age"`
+
+	MinDelay      time.Duration `toml:"min_delay"`
+	MaxDelay      time.Duration `toml:"max_delay"`
+	TypingSpeed   float64       `toml:"typing_speed"` // characters per second
+	MaxReplyChars int           `toml:"max_reply_chars"`
+
+	// Judge asks the model whether to reply before replying to random and
+	// question triggers. Costs an extra model call.
+	Judge bool `toml:"judge"`
+
+	// PersonaFile replaces the built-in persona. Relative paths are relative
+	// to the config file. The anonymity rules are always added.
+	PersonaFile string `toml:"persona_file"`
+	// Persona is the text loaded from PersonaFile ("" = built-in).
+	Persona string `toml:"-"`
+}
+
+func defaultLLM() LLM {
+	return LLM{
+		Timeout:     2 * time.Minute,
+		Temperature: 0.8,
+		MaxTokens:   200,
+		RetryAfter:  time.Minute,
+	}
+}
+
+func defaultChat() Chat {
+	return Chat{
+		Enabled:           false,
+		ReplyChance:       0.03,
+		QuestionChance:    0.15,
+		WakeWordChance:    0.9,
+		FollowUpChance:    0.4,
+		FollowUpWindow:    2 * time.Minute,
+		Cooldown:          5 * time.Minute,
+		ShortCooldown:     20 * time.Second,
+		MaxRepliesPerHour: 8,
+		HistoryLines:      30,
+		HistoryMaxAge:     time.Hour,
+		MinDelay:          4 * time.Second,
+		MaxDelay:          45 * time.Second,
+		TypingSpeed:       7,
+		MaxReplyChars:     300,
+	}
+}
+
+// loadChat finishes the [llm] and [chat] sections after decoding: applies
+// the API key from the environment and loads the persona file.
+func (c *Config) loadChat(configPath string) error {
+	if key := os.Getenv(EnvLLMAPIKey); key != "" {
+		for i := range c.LLM.Backends {
+			if c.LLM.Backends[i].APIKey == "" {
+				c.LLM.Backends[i].APIKey = key
+			}
+		}
+	}
+	for i := range c.LLM.Backends {
+		b := &c.LLM.Backends[i]
+		b.BaseURL = strings.TrimRight(b.BaseURL, "/")
+		if b.Name == "" {
+			if u, err := url.Parse(b.BaseURL); err == nil {
+				b.Name = u.Host
+			}
+		}
+	}
+
+	if c.Chat.PersonaFile == "" {
+		return nil
+	}
+	path := c.Chat.PersonaFile
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(filepath.Dir(configPath), path)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("chat.persona_file: %w", err)
+	}
+	if len(data) > maxPersonaBytes {
+		return fmt.Errorf("chat.persona_file is larger than %d bytes", maxPersonaBytes)
+	}
+	c.Chat.Persona = strings.TrimSpace(string(data))
+	if c.Chat.Persona == "" {
+		return errors.New("chat.persona_file is empty")
+	}
+	return nil
+}
+
+func (c *Config) validateChat(add func(string, ...any)) {
+	l, ch := c.LLM, c.Chat
+	if ch.Enabled && len(l.Backends) == 0 {
+		add("chat.enabled needs at least one [[llm.backend]]")
+	}
+	for i, b := range l.Backends {
+		u, err := url.Parse(b.BaseURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			add("llm.backend[%d].base_url %q must be an http(s) URL", i, b.BaseURL)
+		}
+		if b.Model == "" {
+			add("llm.backend[%d].model is required", i)
+		}
+		if strings.ContainsAny(b.ReasoningEffort, " \t\r\n") {
+			add("llm.backend[%d].reasoning_effort is invalid", i)
+		}
+	}
+	if l.Timeout <= 0 {
+		add("llm.timeout must be positive")
+	}
+	if l.Temperature < 0 || l.Temperature > 2 {
+		add("llm.temperature must be between 0 and 2")
+	}
+	if l.MaxTokens < 16 {
+		add("llm.max_tokens must be at least 16")
+	}
+
+	for name, p := range map[string]float64{
+		"reply_chance": ch.ReplyChance, "question_chance": ch.QuestionChance,
+		"wake_word_chance": ch.WakeWordChance, "follow_up_chance": ch.FollowUpChance,
+	} {
+		if p < 0 || p > 1 {
+			add("chat.%s must be between 0 and 1", name)
+		}
+	}
+	for _, w := range ch.WakeWords {
+		if len([]rune(strings.TrimSpace(w))) < 2 {
+			add("chat.wake_words entry %q is too short", w)
+		}
+	}
+	if ch.MaxRepliesPerHour < 1 {
+		add("chat.max_replies_per_hour must be at least 1")
+	}
+	if ch.HistoryLines < 1 {
+		add("chat.history_lines must be at least 1")
+	}
+	if ch.MinDelay < 0 || ch.MaxDelay < ch.MinDelay {
+		add("chat.min_delay must be >= 0 and <= chat.max_delay")
+	}
+	if ch.TypingSpeed <= 0 {
+		add("chat.typing_speed must be positive")
+	}
+	if ch.MaxReplyChars < 20 {
+		add("chat.max_reply_chars must be at least 20")
+	}
+}
