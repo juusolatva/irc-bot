@@ -1,0 +1,318 @@
+package chat
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"ircbot/internal/bot"
+	"ircbot/internal/config"
+	"ircbot/internal/irctest"
+)
+
+// fakeLLM answers every request with the next answer in the list and
+// records the prompts.
+type fakeLLM struct {
+	mu      sync.Mutex
+	answers []string
+	prompts [][]map[string]string
+}
+
+func (f *fakeLLM) serve(t *testing.T) string {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []map[string]string `json:"messages"`
+		}
+		json.NewDecoder(r.Body).Decode(&req)
+		f.mu.Lock()
+		f.prompts = append(f.prompts, req.Messages)
+		answer := "-"
+		if len(f.answers) > 0 {
+			answer, f.answers = f.answers[0], f.answers[1:]
+		}
+		f.mu.Unlock()
+		json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{map[string]any{"message": map[string]any{"content": answer}}},
+		})
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL + "/v1"
+}
+
+func (f *fakeLLM) promptCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.prompts)
+}
+
+type fakeResponder struct {
+	mu   sync.Mutex
+	said []string
+	err  error
+}
+
+func (r *fakeResponder) Say(text string) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.said = append(r.said, text)
+	return text, r.err
+}
+
+func (r *fakeResponder) count() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.said)
+}
+
+func newTestHandler(t *testing.T, llmURL string, mutate func(*config.Chat)) *Handler {
+	t.Helper()
+	cs := chatSettings()
+	cs.MinDelay, cs.MaxDelay = 0, 0
+	cs.ReplyChance, cs.QuestionChance = 0, 0
+	if mutate != nil {
+		mutate(&cs)
+	}
+	lc := config.Default().LLM
+	lc.Timeout = 5 * time.Second
+	lc.Backends = []config.LLMBackend{{Name: "fake", BaseURL: llmURL, Model: "m"}}
+	h := New(cs, lc, slog.New(slog.DiscardHandler))
+	h.rand = func() float64 { return 0.5 }
+	return h
+}
+
+func ev(kind bot.EventKind, text string) bot.Event {
+	return bot.Event{Kind: kind, Text: text, Time: time.Now()}
+}
+
+func TestHandlerRepliesToWakeWord(t *testing.T) {
+	llm := &fakeLLM{answers: []string{"Sinä: no moi, kahvit on keitetty"}}
+	h := newTestHandler(t, llm.serve(t), nil)
+	r := &fakeResponder{}
+	ctx := context.Background()
+
+	h.HandleEvent(ctx, ev(bot.EventJoined, ""), r)
+	h.HandleEvent(ctx, ev(bot.EventMessage, "huomenta"), r)
+	h.HandleEvent(ctx, ev(bot.EventAction, "haukottelee"), r)
+	if llm.promptCount() != 0 {
+		t.Fatal("replied without a trigger")
+	}
+	h.HandleEvent(ctx, ev(bot.EventMessage, "onko kahvia?"), r)
+
+	irctest.WaitFor(t, func() bool { return r.count() == 1 })
+	if r.said[0] != "no moi, kahvit on keitetty" {
+		t.Errorf("said %q", r.said[0])
+	}
+	user := llm.prompts[0][1]["content"]
+	for _, want := range []string{"Joku: huomenta", "Joku: * haukottelee", "Joku: onko kahvia?", "osoitettu sinulle"} {
+		if !strings.Contains(user, want) {
+			t.Errorf("prompt lacks %q:\n%s", want, user)
+		}
+	}
+
+	irctest.WaitFor(t, func() bool { return !h.Status().Busy })
+	st := h.Status()
+	if st.RepliesLastHour != 1 || st.Generated != 1 || st.LastBackend != "fake" {
+		t.Errorf("status = %+v", st)
+	}
+
+	// The bot's own line (as echoed by the bot layer) goes into history.
+	h.HandleEvent(ctx, ev(bot.EventOwn, "no moi, kahvit on keitetty"), r)
+	h.mu.Lock()
+	lines := h.history.Recent(time.Now())
+	h.mu.Unlock()
+	if last := lines[len(lines)-1]; !last.Own {
+		t.Errorf("last history line = %+v, want own", last)
+	}
+}
+
+func TestHandlerModelDeclines(t *testing.T) {
+	llm := &fakeLLM{answers: []string{"-"}}
+	h := newTestHandler(t, llm.serve(t), nil)
+	r := &fakeResponder{}
+	h.HandleEvent(context.Background(), ev(bot.EventMessage, "kahvi"), r)
+	irctest.WaitFor(t, func() bool { return llm.promptCount() == 1 && !h.Status().Busy })
+	if r.count() != 0 {
+		t.Errorf("said %q although the model declined", r.said)
+	}
+	if st := h.Status(); st.Declined != 1 || st.RepliesLastHour != 0 {
+		t.Errorf("status = %+v", st)
+	}
+}
+
+func TestHandlerJudge(t *testing.T) {
+	llm := &fakeLLM{answers: []string{"EI", "KYLLÄ", "totta"}}
+	h := newTestHandler(t, llm.serve(t), func(c *config.Chat) {
+		c.Judge = true
+		c.ReplyChance = 1
+		c.Cooldown = 0
+	})
+	r := &fakeResponder{}
+	ctx := context.Background()
+
+	h.HandleEvent(ctx, ev(bot.EventMessage, "sataa taas"), r)
+	irctest.WaitFor(t, func() bool { return llm.promptCount() == 1 && !h.Status().Busy })
+	if r.count() != 0 {
+		t.Fatal("replied although the judge said no")
+	}
+
+	h.HandleEvent(ctx, ev(bot.EventMessage, "ja tuulee"), r)
+	irctest.WaitFor(t, func() bool { return r.count() == 1 })
+	if r.said[0] != "totta" {
+		t.Errorf("said %q", r.said[0])
+	}
+	if !strings.Contains(llm.prompts[1][1]["content"], "KYLLÄ tai EI") {
+		t.Error("second request was not the judge question")
+	}
+}
+
+func TestHandlerListenOnlyCountsAsReply(t *testing.T) {
+	llm := &fakeLLM{answers: []string{"joo"}}
+	h := newTestHandler(t, llm.serve(t), nil)
+	r := &fakeResponder{err: bot.ErrListenOnly}
+	h.HandleEvent(context.Background(), ev(bot.EventMessage, "kahvi"), r)
+	irctest.WaitFor(t, func() bool { return r.count() == 1 && !h.Status().Busy })
+	if h.Status().RepliesLastHour != 1 {
+		t.Error("listen-only reply not counted for pacing")
+	}
+}
+
+func TestHandlerBackendDown(t *testing.T) {
+	h := newTestHandler(t, "http://127.0.0.1:1/v1", nil)
+	r := &fakeResponder{}
+	h.HandleEvent(context.Background(), ev(bot.EventMessage, "kahvi"), r)
+	irctest.WaitFor(t, func() bool { return h.Status().LastError != "" && !h.Status().Busy })
+	if r.count() != 0 {
+		t.Error("said something without a backend")
+	}
+}
+
+func TestHandlerOneReplyAtATimeAndCancel(t *testing.T) {
+	llm := &fakeLLM{answers: []string{"eka", "toka"}}
+	h := newTestHandler(t, llm.serve(t), nil)
+	block := make(chan struct{})
+	h.sleep = func(ctx context.Context, d time.Duration) error {
+		select {
+		case <-block:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	r := &fakeResponder{}
+	ctx := context.Background()
+
+	h.HandleEvent(ctx, ev(bot.EventMessage, "kahvi"), r)
+	irctest.WaitFor(t, func() bool { return h.Status().Busy })
+	// A second trigger while busy is ignored.
+	h.HandleEvent(ctx, ev(bot.EventMessage, "kahvi taas"), r)
+	// Leaving the channel cancels the pending reply.
+	h.HandleEvent(ctx, ev(bot.EventLeft, ""), r)
+	irctest.WaitFor(t, func() bool { return !h.Status().Busy })
+	close(block)
+	time.Sleep(50 * time.Millisecond)
+	if r.count() != 0 || llm.promptCount() != 0 {
+		t.Errorf("cancelled reply still sent: said=%q prompts=%d", r.said, llm.promptCount())
+	}
+	if h.Status().HistoryLines != 0 {
+		t.Error("history not cleared on leave")
+	}
+}
+
+func TestHandlerSetEnabledAndReconfigure(t *testing.T) {
+	llm := &fakeLLM{answers: []string{"moi"}}
+	url := llm.serve(t)
+	h := newTestHandler(t, url, nil)
+	r := &fakeResponder{}
+
+	h.SetEnabled(false)
+	h.HandleEvent(context.Background(), ev(bot.EventMessage, "kahvi"), r)
+	time.Sleep(50 * time.Millisecond)
+	if llm.promptCount() != 0 {
+		t.Fatal("disabled chat called the model")
+	}
+
+	cs := chatSettings()
+	cs.MinDelay, cs.MaxDelay = 0, 0
+	cs.WakeWords = []string{"tee"}
+	lc := config.Default().LLM
+	lc.Backends = []config.LLMBackend{{Name: "uusi", BaseURL: url, Model: "m2"}}
+	h.Reconfigure(cs, lc)
+
+	if st := h.Status(); !st.Enabled || st.Model != "uusi/m2" || st.WakeWords[0] != "tee" {
+		t.Errorf("status after reconfigure = %+v", st)
+	}
+	h.HandleEvent(context.Background(), ev(bot.EventMessage, "teetä?"), r)
+	irctest.WaitFor(t, func() bool { return r.count() == 1 })
+}
+
+func TestHandlerQueuesWakeWordWhileBusy(t *testing.T) {
+	llm := &fakeLLM{answers: []string{"eka", "toka", "kolmas"}}
+	h := newTestHandler(t, llm.serve(t), func(c *config.Chat) {
+		c.ReplyChance, c.FollowUpChance = 1, 1
+		c.Cooldown, c.ShortCooldown = 0, 0
+	})
+	// arm makes the next sleep (the "reading" delay) block until released.
+	var mu sync.Mutex
+	var blocker chan struct{}
+	arm := func() chan struct{} {
+		c := make(chan struct{})
+		mu.Lock()
+		blocker = c
+		mu.Unlock()
+		return c
+	}
+	h.sleep = func(ctx context.Context, d time.Duration) error {
+		mu.Lock()
+		b := blocker
+		blocker = nil
+		mu.Unlock()
+		if b != nil {
+			select {
+			case <-b:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		return nil
+	}
+	r := &fakeResponder{}
+	ctx := context.Background()
+
+	// 1. A wake word arriving before the prompt snapshot is answered once.
+	release := arm()
+	h.HandleEvent(ctx, ev(bot.EventMessage, "sataa taas"), r)
+	irctest.WaitFor(t, func() bool { return h.Status().Busy })
+	h.HandleEvent(ctx, ev(bot.EventMessage, "kahvi, kuuletko?"), r)
+	close(release)
+	irctest.WaitFor(t, func() bool { return r.count() == 1 && !h.Status().Busy })
+	time.Sleep(50 * time.Millisecond)
+	if r.count() != 1 || llm.promptCount() != 1 {
+		t.Fatalf("wake word seen by the first reply but answered again: %q", r.said)
+	}
+
+	// 2. A wake word arriving after the snapshot gets its own reply afterwards.
+	release = arm()
+	h.HandleEvent(ctx, ev(bot.EventMessage, "mitä nyt?"), r)
+	irctest.WaitFor(t, func() bool { return h.Status().Busy })
+	close(release)
+	irctest.WaitFor(t, func() bool { return llm.promptCount() == 2 })
+	h.HandleEvent(ctx, ev(bot.EventMessage, "kahvi hei"), r)
+	deadline := time.Now().Add(3 * time.Second)
+	for !(llm.promptCount() == 3 && r.count() == 3) {
+		if time.Now().After(deadline) {
+			t.Fatalf("prompts=%d said=%q status=%+v", llm.promptCount(), r.said, h.Status())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	llm.mu.Lock()
+	defer llm.mu.Unlock()
+	if !strings.Contains(llm.prompts[2][1]["content"], "Joku: kahvi hei") {
+		t.Error("queued reply prompt lacks the wake-word line")
+	}
+}

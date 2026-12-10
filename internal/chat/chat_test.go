@@ -1,0 +1,229 @@
+package chat
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"ircbot/internal/config"
+)
+
+func chatSettings() config.Chat {
+	cfg := config.Default().Chat
+	cfg.Enabled = true
+	cfg.WakeWords = []string{"kahvi"}
+	return cfg
+}
+
+// fixedRand returns the given values in turn, repeating the last.
+func fixedRand(vals ...float64) func() float64 {
+	i := 0
+	return func() float64 {
+		v := vals[min(i, len(vals)-1)]
+		i++
+		return v
+	}
+}
+
+func TestHasWakeWord(t *testing.T) {
+	ww := []string{"Kahvi", "hei botti"}
+	yes := []string{"kahvi?", "KAHVIA kiitos", "mennäänkö kahville", "no hei botti mitä", "(kahvi)"}
+	no := []string{"tee on parempaa", "pikakahvi", "hei bot"}
+	for _, s := range yes {
+		if !HasWakeWord(s, ww) {
+			t.Errorf("HasWakeWord(%q) = false", s)
+		}
+	}
+	for _, s := range no {
+		if HasWakeWord(s, ww) {
+			t.Errorf("HasWakeWord(%q) = true", s)
+		}
+	}
+	if HasWakeWord("kahvi", nil) {
+		t.Error("no wake words configured but matched")
+	}
+}
+
+func TestGateWakeWord(t *testing.T) {
+	s := chatSettings()
+	now := time.Unix(10000, 0)
+	g := NewGate(fixedRand(0.5))
+
+	if tr, _ := g.Decide(&s, "kahvia kiitos", now); tr != TriggerWakeWord {
+		t.Fatalf("trigger = %v, want wake-word", tr)
+	}
+	g.Record(now)
+	// Within the short cooldown even a wake word is ignored.
+	if tr, reason := g.Decide(&s, "kahvi!", now.Add(5*time.Second)); tr != TriggerNone || reason != "short cooldown" {
+		t.Errorf("got %v (%s), want short cooldown", tr, reason)
+	}
+	if tr, _ := g.Decide(&s, "kahvi!", now.Add(30*time.Second)); tr != TriggerWakeWord {
+		t.Errorf("after short cooldown: %v", tr)
+	}
+}
+
+func TestGateChances(t *testing.T) {
+	s := chatSettings()
+	now := time.Unix(10000, 0)
+
+	// Roll 0.1: above reply_chance (0.03) but below question_chance (0.15).
+	g := NewGate(fixedRand(0.1))
+	if tr, _ := g.Decide(&s, "tavallinen viesti", now); tr != TriggerNone {
+		t.Errorf("plain message: %v, want none", tr)
+	}
+	if tr, _ := g.Decide(&s, "mitä mieltä olette?", now); tr != TriggerQuestion {
+		t.Errorf("question: %v, want question", tr)
+	}
+
+	g = NewGate(fixedRand(0.01))
+	if tr, _ := g.Decide(&s, "tavallinen viesti", now); tr != TriggerRandom {
+		t.Errorf("low roll: %v, want random", tr)
+	}
+}
+
+func TestGateCooldownAndFollowUp(t *testing.T) {
+	s := chatSettings()
+	now := time.Unix(10000, 0)
+	g := NewGate(fixedRand(0))
+	g.Record(now)
+
+	// First message 30 s after our reply: follow-up.
+	if tr, _ := g.Decide(&s, "niinpä", now.Add(30*time.Second)); tr != TriggerFollowUp {
+		t.Errorf("got %v, want follow-up", tr)
+	}
+	g.Decide(&s, "joo", now.Add(31*time.Second))
+	// Third message: no longer a follow-up, and the long cooldown applies.
+	if tr, reason := g.Decide(&s, "ok", now.Add(32*time.Second)); tr != TriggerNone || reason != "cooldown" {
+		t.Errorf("got %v (%s), want cooldown", tr, reason)
+	}
+	if tr, _ := g.Decide(&s, "ok", now.Add(6*time.Minute)); tr != TriggerRandom {
+		t.Errorf("after cooldown: %v", tr)
+	}
+}
+
+func TestGateHourlyLimitAndDisabled(t *testing.T) {
+	s := chatSettings()
+	s.MaxRepliesPerHour = 2
+	now := time.Unix(10000, 0)
+	g := NewGate(fixedRand(0))
+	g.Record(now.Add(-50 * time.Minute))
+	g.Record(now.Add(-10 * time.Minute))
+	if tr, reason := g.Decide(&s, "kahvi", now); tr != TriggerNone || reason != "hourly limit" {
+		t.Errorf("got %v (%s), want hourly limit", tr, reason)
+	}
+	if tr, _ := g.Decide(&s, "kahvi", now.Add(15*time.Minute)); tr != TriggerWakeWord {
+		t.Errorf("after an old reply expired: %v", tr)
+	}
+
+	s.Enabled = false
+	if tr, _ := NewGate(fixedRand(0)).Decide(&s, "kahvi", now); tr != TriggerNone {
+		t.Error("disabled chat replied")
+	}
+}
+
+func TestHistory(t *testing.T) {
+	h := NewHistory(3, time.Hour)
+	now := time.Unix(10000, 0)
+	for i, txt := range []string{"a", "b", "c", "d"} {
+		h.Add(Line{Text: txt, Time: now.Add(time.Duration(i) * time.Minute)})
+	}
+	got := h.Recent(now.Add(5 * time.Minute))
+	if len(got) != 3 || got[0].Text != "b" {
+		t.Errorf("recent = %+v", got)
+	}
+	if got := h.Recent(now.Add(time.Hour + 150*time.Second)); len(got) != 1 || got[0].Text != "d" {
+		t.Errorf("age limit: %+v", got)
+	}
+	h.Configure(1, time.Hour)
+	if h.Len() != 1 {
+		t.Errorf("len after shrink = %d", h.Len())
+	}
+	h.Clear()
+	if h.Len() != 0 {
+		t.Error("not cleared")
+	}
+}
+
+func TestCleanReply(t *testing.T) {
+	tests := map[string]string{
+		"moi vaan":                            "moi vaan",
+		"  Sinä: moi vaan  ":                  "moi vaan",
+		`"lainausmerkeissä"`:                  "lainausmerkeissä",
+		"“kaarevissa”":                        "kaarevissa",
+		`hän sanoi "joo" ja lähti`:            `hän sanoi "joo" ja lähti`,
+		"**lihavoitu** ja `koodi`":            "lihavoitu ja koodi",
+		"- listan kohta":                      "listan kohta",
+		"rivi yksi\nrivi kaksi":               "rivi yksi rivi kaksi",
+		"<think>pohdintaa</think>\n\nvastaus": "vastaus",
+		"-":                                   "",
+		" — ":                                 "",
+		"":                                    "",
+		"Joku: Sinä: tupla":                   "tupla",
+		// Seen from ministral-3: a meta note after the message.
+		"kalliita sitä, mutta mitäs menosta? 😅\n\n*(ei viestiä)*": "kalliita sitä, mutta mitäs menosta? 😅",
+	}
+	for in, want := range tests {
+		if got := CleanReply(in, 300); got != want {
+			t.Errorf("CleanReply(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestCleanReplyTruncates(t *testing.T) {
+	long := "Ensimmäinen lause on tässä. Toinen lause jatkuu pitkään ja pitkään ilman loppua"
+	if got := CleanReply(long, 50); got != "Ensimmäinen lause on tässä." {
+		t.Errorf("sentence cut: %q", got)
+	}
+	words := strings.Repeat("sana ", 30)
+	got := CleanReply(words, 32)
+	if len([]rune(got)) > 32 || strings.HasSuffix(got, " ") || strings.HasSuffix(got, "san") {
+		t.Errorf("word cut: %q", got)
+	}
+	if got := CleanReply(strings.Repeat("ä", 100), 10); got != strings.Repeat("ä", 10) {
+		t.Errorf("rune cut: %q", got)
+	}
+}
+
+func TestPrompts(t *testing.T) {
+	lines := []Line{
+		{Text: "moi"},
+		{Text: "keittää kahvia", Action: true},
+		{Text: "heippa", Own: true},
+	}
+	msgs := ReplyMessages("", []string{"kahvi"}, lines, TriggerWakeWord)
+	if len(msgs) != 2 || msgs[0].Role != "system" || msgs[1].Role != "user" {
+		t.Fatalf("messages = %+v", msgs)
+	}
+	sys, user := msgs[0].Content, msgs[1].Content
+	for _, want := range []string{DefaultPersona, "anonyymi", `"kahvi"`} {
+		if !strings.Contains(sys, want) {
+			t.Errorf("system prompt lacks %q", want)
+		}
+	}
+	for _, want := range []string{"Joku: moi\n", "Joku: * keittää kahvia\n", "Sinä: heippa\n", "osoitettu sinulle"} {
+		if !strings.Contains(user, want) {
+			t.Errorf("user prompt lacks %q:\n%s", want, user)
+		}
+	}
+
+	custom := SystemPrompt("Olet merirosvo.", nil)
+	if !strings.HasPrefix(custom, "Olet merirosvo.") || !strings.Contains(custom, "Säännöt:") {
+		t.Errorf("custom persona prompt = %q", custom)
+	}
+	if strings.Contains(custom, "puhutellaan") {
+		t.Error("wake word sentence without wake words")
+	}
+}
+
+func TestJudgeSaysYes(t *testing.T) {
+	for _, a := range []string{"KYLLÄ", "kyllä.", " Yes", `"Kyllä"`, "**KYLLÄ**"} {
+		if !JudgeSaysYes(a) {
+			t.Errorf("JudgeSaysYes(%q) = false", a)
+		}
+	}
+	for _, a := range []string{"EI", "ei kiitos", "", "no", "en tiedä, kyllä kai"} {
+		if JudgeSaysYes(a) {
+			t.Errorf("JudgeSaysYes(%q) = true", a)
+		}
+	}
+}
