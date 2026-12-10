@@ -1,0 +1,159 @@
+// Command ircbotctl controls a running ircbot through its control socket.
+package main
+
+import (
+	"encoding/json"
+	"flag"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"ircbot/internal/bot"
+	"ircbot/internal/config"
+	"ircbot/internal/control"
+)
+
+const usage = `Usage: ircbotctl [-config FILE | -socket PATH] COMMAND
+
+Commands:
+  status                 show connection and channel state
+  say TEXT...            say something on the channel (privacy filter applies)
+  listen-only on|off     stop or start actually sending messages
+`
+
+func main() {
+	configPath := flag.String("config", "", "read the socket path from this config file")
+	socket := flag.String("socket", "", "control socket path (default: "+config.DefaultSocketPath()+")")
+	flag.Usage = func() {
+		fmt.Fprint(os.Stderr, usage)
+		flag.PrintDefaults()
+	}
+	flag.Parse()
+
+	path, err := socketPath(*configPath, *socket)
+	if err != nil {
+		fail(err)
+	}
+	req, err := buildRequest(flag.Args())
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "ircbotctl:", err)
+		flag.Usage()
+		os.Exit(2)
+	}
+	resp, err := control.Call(path, req)
+	if err != nil {
+		fail(fmt.Errorf("cannot reach the bot at %s: %w", path, err))
+	}
+	if !resp.OK {
+		fail(fmt.Errorf("%s", resp.Error))
+	}
+	if err := printResult(req.Cmd, resp.Result); err != nil {
+		fail(err)
+	}
+}
+
+func fail(err error) {
+	fmt.Fprintln(os.Stderr, "ircbotctl:", err)
+	os.Exit(1)
+}
+
+func socketPath(configPath, socket string) (string, error) {
+	if socket != "" {
+		return socket, nil
+	}
+	if configPath != "" {
+		cfg, _, err := config.Load(configPath)
+		if err != nil {
+			return "", err
+		}
+		return cfg.Control.Socket, nil
+	}
+	return config.DefaultSocketPath(), nil
+}
+
+func buildRequest(args []string) (control.Request, error) {
+	if len(args) == 0 {
+		return control.Request{}, fmt.Errorf("no command given")
+	}
+	switch args[0] {
+	case "status":
+		return control.Request{Cmd: "status"}, nil
+	case "say":
+		text := strings.Join(args[1:], " ")
+		if strings.TrimSpace(text) == "" {
+			return control.Request{}, fmt.Errorf("say needs text")
+		}
+		return control.Request{Cmd: "say", Text: text}, nil
+	case "listen-only":
+		if len(args) != 2 || (args[1] != "on" && args[1] != "off") {
+			return control.Request{}, fmt.Errorf("listen-only needs on or off")
+		}
+		on := args[1] == "on"
+		return control.Request{Cmd: "listen_only", Value: &on}, nil
+	}
+	return control.Request{}, fmt.Errorf("unknown command %q", args[0])
+}
+
+func printResult(cmd string, raw json.RawMessage) error {
+	switch cmd {
+	case "status":
+		var st bot.Status
+		if err := json.Unmarshal(raw, &st); err != nil {
+			return err
+		}
+		printStatus(st)
+	case "say":
+		var r struct{ Sent string }
+		if err := json.Unmarshal(raw, &r); err != nil {
+			return err
+		}
+		fmt.Println("sent:", r.Sent)
+	case "listen_only":
+		var r struct {
+			ListenOnly bool `json:"listen_only"`
+		}
+		if err := json.Unmarshal(raw, &r); err != nil {
+			return err
+		}
+		fmt.Println("listen-only:", onOff(r.ListenOnly))
+	}
+	return nil
+}
+
+func printStatus(st bot.Status) {
+	row := func(k string, v any) { fmt.Printf("%-18s %v\n", k+":", v) }
+	row("connected", yesNo(st.Connected))
+	if st.Connected {
+		row("server", st.Server)
+		row("nick", st.Nick)
+	}
+	row("channel", st.Channel)
+	row("joined", yesNo(st.Joined))
+	row("anonymous channel", yesNo(st.Anonymous))
+	row("known members", st.Members)
+	row("listen-only", onOff(st.ListenOnly))
+	row("messages sent", st.Sent)
+	row("filtered replies", st.Filtered)
+	if st.DroppedEvents > 0 {
+		row("dropped events", st.DroppedEvents)
+	}
+	row("uptime", time.Since(st.Started).Round(time.Second))
+	if !st.LastActivity.IsZero() {
+		row("last activity", time.Since(st.LastActivity).Round(time.Second).String()+" ago")
+	}
+}
+
+func yesNo(b bool) string {
+	if b {
+		return "yes"
+	}
+	return "no"
+}
+
+func onOff(b bool) string {
+	if b {
+		return "on"
+	}
+	return "off"
+}

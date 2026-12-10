@@ -1,0 +1,212 @@
+// Package control implements the bot's local control interface: a Unix
+// domain socket speaking newline-delimited JSON. Only the user running the bot
+// can connect (the socket and its directory are private, and on Linux the
+// peer's UID is checked). No network port is opened.
+//
+// Protocol: each request is one JSON object on one line, and each gets one
+// JSON response line.
+//
+//	{"cmd":"status"}
+//	{"cmd":"say","text":"moi"}
+//	{"cmd":"listen_only","value":false}
+//
+// Responses are {"ok":true,"result":...} or {"ok":false,"error":"..."}.
+package control
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"ircbot/internal/bot"
+)
+
+// Controller is the part of the bot the control interface can use.
+type Controller interface {
+	Status() bot.Status
+	Say(text string) (string, error)
+	SetListenOnly(on bool)
+}
+
+// Request is one control command.
+type Request struct {
+	Cmd   string `json:"cmd"`
+	Text  string `json:"text,omitempty"`
+	Value *bool  `json:"value,omitempty"`
+}
+
+// Response answers one Request.
+type Response struct {
+	OK     bool            `json:"ok"`
+	Result json.RawMessage `json:"result,omitempty"`
+	Error  string          `json:"error,omitempty"`
+}
+
+const (
+	maxRequestBytes = 64 * 1024
+	idleTimeout     = 10 * time.Minute
+)
+
+// Server serves the control socket.
+type Server struct {
+	path string
+	ctl  Controller
+	log  *slog.Logger
+}
+
+// NewServer creates a control server for the socket at path.
+func NewServer(path string, ctl Controller, log *slog.Logger) *Server {
+	return &Server{path: path, ctl: ctl, log: log}
+}
+
+// Listen creates the socket. It fails if another instance is already
+// listening on it. Call Serve to accept connections.
+func (s *Server) Listen() (net.Listener, error) {
+	dir := filepath.Dir(s.path)
+	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, err
+		}
+	}
+	if fi, err := os.Lstat(s.path); err == nil {
+		if fi.Mode()&os.ModeSocket == 0 {
+			return nil, fmt.Errorf("%s exists and is not a socket", s.path)
+		}
+		if c, err := net.DialTimeout("unix", s.path, time.Second); err == nil {
+			c.Close()
+			return nil, fmt.Errorf("another instance is already listening on %s", s.path)
+		}
+		if err := os.Remove(s.path); err != nil {
+			return nil, fmt.Errorf("removing stale socket: %w", err)
+		}
+	}
+	ln, err := net.Listen("unix", s.path)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(s.path, 0o600); err != nil {
+		ln.Close()
+		return nil, err
+	}
+	return ln, nil
+}
+
+// Serve accepts connections until ctx is cancelled, then removes the socket.
+func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
+	stop := context.AfterFunc(ctx, func() { ln.Close() })
+	defer stop()
+	defer os.Remove(s.path)
+
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return err
+		}
+		if err := checkPeer(conn); err != nil {
+			s.log.Warn("rejected control connection", "err", err)
+			conn.Close()
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s.serveConn(ctx, conn)
+		}()
+	}
+}
+
+func (s *Server) serveConn(ctx context.Context, conn net.Conn) {
+	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
+
+	sc := bufio.NewScanner(conn)
+	sc.Buffer(make([]byte, 4096), maxRequestBytes)
+	enc := json.NewEncoder(conn)
+	for {
+		_ = conn.SetReadDeadline(time.Now().Add(idleTimeout))
+		if !sc.Scan() {
+			return
+		}
+		var req Request
+		var resp Response
+		if err := json.Unmarshal(sc.Bytes(), &req); err != nil {
+			resp = Response{Error: "invalid JSON request"}
+		} else {
+			resp = s.handle(req)
+		}
+		if err := enc.Encode(resp); err != nil {
+			return
+		}
+	}
+}
+
+func (s *Server) handle(req Request) Response {
+	switch req.Cmd {
+	case "status":
+		return result(s.ctl.Status())
+	case "say":
+		if req.Text == "" {
+			return Response{Error: "say needs text"}
+		}
+		s.log.Info("say requested via control socket")
+		sent, err := s.ctl.Say(req.Text)
+		if err != nil {
+			if errors.Is(err, bot.ErrListenOnly) {
+				return Response{Error: "listen-only mode is on; nothing was sent (would have said: " + sent + ")"}
+			}
+			return Response{Error: err.Error()}
+		}
+		return result(map[string]string{"sent": sent})
+	case "listen_only":
+		if req.Value == nil {
+			return Response{Error: "listen_only needs a boolean value"}
+		}
+		s.ctl.SetListenOnly(*req.Value)
+		return result(map[string]bool{"listen_only": *req.Value})
+	case "":
+		return Response{Error: "missing cmd"}
+	default:
+		return Response{Error: "unknown command " + req.Cmd}
+	}
+}
+
+func result(v any) Response {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return Response{Error: err.Error()}
+	}
+	return Response{OK: true, Result: data}
+}
+
+// Call sends one request to the control socket at path and returns the
+// response. Used by ircbotctl.
+func Call(path string, req Request) (*Response, error) {
+	conn, err := net.DialTimeout("unix", path, 5*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
+	if err := json.NewEncoder(conn).Encode(req); err != nil {
+		return nil, err
+	}
+	var resp Response
+	if err := json.NewDecoder(conn).Decode(&resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
