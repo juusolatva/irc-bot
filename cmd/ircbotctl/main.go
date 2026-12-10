@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"ircbot/internal/bot"
+	"ircbot/internal/chat"
 	"ircbot/internal/config"
 	"ircbot/internal/control"
 )
@@ -20,6 +21,8 @@ Commands:
   status                 show connection and channel state
   say TEXT...            say something on the channel (privacy filter applies)
   listen-only on|off     stop or start actually sending messages
+  chat on|off            turn the chatbot's replies on or off
+  reload                 re-read [chat], [llm] and the persona file from the config
 `
 
 func main() {
@@ -91,6 +94,14 @@ func buildRequest(args []string) (control.Request, error) {
 		}
 		on := args[1] == "on"
 		return control.Request{Cmd: "listen_only", Value: &on}, nil
+	case "chat":
+		if len(args) != 2 || (args[1] != "on" && args[1] != "off") {
+			return control.Request{}, fmt.Errorf("chat needs on or off")
+		}
+		on := args[1] == "on"
+		return control.Request{Cmd: "chat", Value: &on}, nil
+	case "reload":
+		return control.Request{Cmd: "reload"}, nil
 	}
 	return control.Request{}, fmt.Errorf("unknown command %q", args[0])
 }
@@ -98,11 +109,14 @@ func buildRequest(args []string) (control.Request, error) {
 func printResult(cmd string, raw json.RawMessage) error {
 	switch cmd {
 	case "status":
-		var st bot.Status
+		var st control.Status
 		if err := json.Unmarshal(raw, &st); err != nil {
 			return err
 		}
-		printStatus(st)
+		printStatus(st.Bot)
+		if st.Chat != nil {
+			printChatStatus(*st.Chat)
+		}
 	case "say":
 		var r struct{ Sent string }
 		if err := json.Unmarshal(raw, &r); err != nil {
@@ -117,6 +131,16 @@ func printResult(cmd string, raw json.RawMessage) error {
 			return err
 		}
 		fmt.Println("listen-only:", onOff(r.ListenOnly))
+	case "chat":
+		var r struct {
+			Chat bool `json:"chat"`
+		}
+		if err := json.Unmarshal(raw, &r); err != nil {
+			return err
+		}
+		fmt.Println("chat:", onOff(r.Chat))
+	case "reload":
+		fmt.Println("reloaded (see the bot's log for details)")
 	}
 	return nil
 }
@@ -141,6 +165,33 @@ func printStatus(st bot.Status) {
 	row("uptime", time.Since(st.Started).Round(time.Second))
 	if !st.LastActivity.IsZero() {
 		row("last activity", time.Since(st.LastActivity).Round(time.Second).String()+" ago")
+	}
+}
+
+func printChatStatus(st chat.Status) {
+	row := func(k string, v any) { fmt.Printf("%-18s %v\n", k+":", v) }
+	fmt.Println()
+	row("chat", onOff(st.Enabled))
+	row("model", st.Model)
+	if len(st.WakeWords) > 0 {
+		row("wake words", strings.Join(st.WakeWords, ", "))
+	}
+	row("replies/hour", fmt.Sprintf("%d of max %d", st.RepliesLastHour, st.MaxPerHour))
+	if !st.LastReply.IsZero() {
+		row("last reply", time.Since(st.LastReply).Round(time.Second).String()+" ago")
+	}
+	if st.LastBackend != "" {
+		row("last backend", st.LastBackend+" ("+st.LastLatency+")")
+	}
+	row("generated", st.Generated)
+	row("model declined", st.Declined)
+	row("filtered", st.Filtered)
+	row("history lines", st.HistoryLines)
+	if st.Busy {
+		row("busy", "preparing a reply")
+	}
+	if st.LastError != "" {
+		row("last error", time.Since(st.LastErrorAt).Round(time.Second).String()+" ago: "+st.LastError)
 	}
 }
 

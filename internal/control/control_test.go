@@ -3,6 +3,7 @@ package control
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net"
 	"os"
@@ -13,18 +14,42 @@ import (
 	"time"
 
 	"ircbot/internal/bot"
+	"ircbot/internal/chat"
 )
 
 type fakeBot struct {
 	mu         sync.Mutex
 	listenOnly bool
+	chatOn     bool
+	reloads    int
+	chatErr    error
 	said       []string
 }
 
-func (f *fakeBot) Status() bot.Status {
+func (f *fakeBot) Status() Status {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return bot.Status{Channel: "#test", ListenOnly: f.listenOnly}
+	return Status{
+		Bot:  bot.Status{Channel: "#test", ListenOnly: f.listenOnly},
+		Chat: &chat.Status{Enabled: f.chatOn},
+	}
+}
+
+func (f *fakeBot) SetChatEnabled(on bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if on && f.chatErr != nil {
+		return f.chatErr
+	}
+	f.chatOn = on
+	return nil
+}
+
+func (f *fakeBot) Reload() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reloads++
+	return nil
 }
 
 func (f *fakeBot) Say(text string) (string, error) {
@@ -101,8 +126,8 @@ func TestCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var st bot.Status
-	if !resp.OK || json.Unmarshal(resp.Result, &st) != nil || st.Channel != "#test" || !st.ListenOnly {
+	var st Status
+	if !resp.OK || json.Unmarshal(resp.Result, &st) != nil || st.Bot.Channel != "#test" || !st.Bot.ListenOnly || st.Chat == nil {
 		t.Errorf("status response = %+v", resp)
 	}
 
@@ -121,7 +146,20 @@ func TestCommands(t *testing.T) {
 		t.Errorf("say = %+v", resp)
 	}
 
-	for _, req := range []Request{{Cmd: "nope"}, {}, {Cmd: "say"}, {Cmd: "listen_only"}} {
+	resp, _ = Call(path, Request{Cmd: "chat", Value: boolPtr(true)})
+	if !resp.OK || !fb.Status().Chat.Enabled {
+		t.Errorf("chat on = %+v", resp)
+	}
+	fb.chatErr = errors.New("no backend")
+	if resp, _ = Call(path, Request{Cmd: "chat", Value: boolPtr(true)}); resp.OK || resp.Error != "no backend" {
+		t.Errorf("chat on error not passed through: %+v", resp)
+	}
+	resp, _ = Call(path, Request{Cmd: "reload"})
+	if !resp.OK || fb.reloads != 1 {
+		t.Errorf("reload = %+v", resp)
+	}
+
+	for _, req := range []Request{{Cmd: "nope"}, {}, {Cmd: "say"}, {Cmd: "listen_only"}, {Cmd: "chat"}} {
 		if resp, _ := Call(path, req); resp.OK {
 			t.Errorf("request %+v succeeded, want error", req)
 		}

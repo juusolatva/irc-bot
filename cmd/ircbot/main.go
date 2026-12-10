@@ -3,14 +3,18 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
+	"reflect"
+	"sync"
 	"syscall"
 
 	"ircbot/internal/bot"
+	"ircbot/internal/chat"
 	"ircbot/internal/config"
 	"ircbot/internal/control"
 )
@@ -38,11 +42,15 @@ func run(configPath string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	b := bot.New(cfg, log, bot.LogHandler{Log: log.With("component", "channel")})
+	a := &app{path: configPath, cfg: cfg, log: log}
+	a.chat = chat.New(cfg.Chat, cfg.LLM, log.With("component", "chat"))
+	a.bot = bot.New(cfg, log, bot.LogHandler{Log: log.With("component", "channel")}, a.chat)
+
+	go a.reloadOnSIGHUP(ctx)
 
 	ctlDone := make(chan error, 1)
 	if cfg.Control.Enabled {
-		srv := control.NewServer(cfg.Control.Socket, b, log.With("component", "control"))
+		srv := control.NewServer(cfg.Control.Socket, a, log.With("component", "control"))
 		ln, err := srv.Listen()
 		if err != nil {
 			return fmt.Errorf("control socket: %w", err)
@@ -53,14 +61,95 @@ func run(configPath string) error {
 		close(ctlDone)
 	}
 
-	log.Info("starting", "channel", cfg.Channel.Name, "listen_only", cfg.Bot.ListenOnly)
-	err = b.Run(ctx)
+	log.Info("starting", "channel", cfg.Channel.Name, "listen_only", cfg.Bot.ListenOnly,
+		"chat", cfg.Chat.Enabled, "model", a.chat.Status().Model)
+	err = a.bot.Run(ctx)
 	stop()
 	if cerr := <-ctlDone; cerr != nil {
 		log.Warn("control socket stopped", "err", cerr)
 	}
 	log.Info("stopped")
 	return err
+}
+
+// app ties the bot and the chatbot together for the control interface.
+type app struct {
+	path string
+	log  *slog.Logger
+	bot  *bot.Bot
+	chat *chat.Handler
+
+	mu  sync.Mutex
+	cfg *config.Config
+}
+
+func (a *app) Status() control.Status {
+	cs := a.chat.Status()
+	return control.Status{Bot: a.bot.Status(), Chat: &cs}
+}
+
+func (a *app) Say(text string) (string, error) { return a.bot.Say(text) }
+
+func (a *app) SetListenOnly(on bool) { a.bot.SetListenOnly(on) }
+
+func (a *app) SetChatEnabled(on bool) error {
+	a.mu.Lock()
+	noBackends := len(a.cfg.LLM.Backends) == 0
+	a.mu.Unlock()
+	if on && noBackends {
+		return errors.New("no [[llm.backend]] configured; add one and reload")
+	}
+	a.chat.SetEnabled(on)
+	return nil
+}
+
+// Reload re-reads the config file and applies the [chat] and [llm]
+// sections (including the persona file). Other sections need a restart,
+// which would also mean reconnecting to IRC.
+func (a *app) Reload() error {
+	cfg, warnings, err := config.Load(a.path)
+	if err != nil {
+		a.log.Error("reload failed; keeping the current settings", "err", err)
+		return err
+	}
+	for _, w := range warnings {
+		a.log.Warn("config: " + w)
+	}
+
+	a.mu.Lock()
+	old := a.cfg
+	a.cfg = cfg
+	a.mu.Unlock()
+
+	a.chat.Reconfigure(cfg.Chat, cfg.LLM)
+	a.log.Info("reloaded chat and llm settings", "chat", cfg.Chat.Enabled, "model", a.chat.Status().Model)
+
+	for name, pair := range map[string][2]any{
+		"server": {old.Server, cfg.Server}, "identity": {old.Identity, cfg.Identity},
+		"channel": {old.Channel, cfg.Channel}, "bot": {old.Bot, cfg.Bot},
+		"flood": {old.Flood, cfg.Flood}, "privacy": {old.Privacy, cfg.Privacy},
+		"control": {old.Control, cfg.Control}, "log": {old.Log, cfg.Log},
+	} {
+		if !reflect.DeepEqual(pair[0], pair[1]) {
+			a.log.Warn("config section changed but needs a restart to take effect", "section", name)
+		}
+	}
+	return nil
+}
+
+func (a *app) reloadOnSIGHUP(ctx context.Context) {
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	defer signal.Stop(hup)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-hup:
+			a.log.Info("SIGHUP received, reloading")
+			_ = a.Reload()
+		}
+	}
 }
 
 func newLogger(c config.Log) *slog.Logger {

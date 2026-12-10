@@ -9,6 +9,8 @@
 //	{"cmd":"status"}
 //	{"cmd":"say","text":"moi"}
 //	{"cmd":"listen_only","value":false}
+//	{"cmd":"chat","value":true}
+//	{"cmd":"reload"}
 //
 // Responses are {"ok":true,"result":...} or {"ok":false,"error":"..."}.
 package control
@@ -27,13 +29,25 @@ import (
 	"time"
 
 	"ircbot/internal/bot"
+	"ircbot/internal/chat"
 )
 
-// Controller is the part of the bot the control interface can use.
+// Controller is what the control interface can do with the running bot.
 type Controller interface {
-	Status() bot.Status
+	Status() Status
 	Say(text string) (string, error)
 	SetListenOnly(on bool)
+	// SetChatEnabled turns the chatbot's replies on or off.
+	SetChatEnabled(on bool) error
+	// Reload re-reads the configuration file and applies the settings that
+	// can change without reconnecting.
+	Reload() error
+}
+
+// Status is the combined state returned by the status command.
+type Status struct {
+	Bot  bot.Status   `json:"bot"`
+	Chat *chat.Status `json:"chat,omitempty"`
 }
 
 // Request is one control command.
@@ -177,6 +191,20 @@ func (s *Server) handle(req Request) Response {
 		}
 		s.ctl.SetListenOnly(*req.Value)
 		return result(map[string]bool{"listen_only": *req.Value})
+	case "chat":
+		if req.Value == nil {
+			return Response{Error: "chat needs a boolean value"}
+		}
+		if err := s.ctl.SetChatEnabled(*req.Value); err != nil {
+			return Response{Error: err.Error()}
+		}
+		return result(map[string]bool{"chat": *req.Value})
+	case "reload":
+		s.log.Info("reload requested via control socket")
+		if err := s.ctl.Reload(); err != nil {
+			return Response{Error: err.Error()}
+		}
+		return result(map[string]bool{"reloaded": true})
 	case "":
 		return Response{Error: "missing cmd"}
 	default:
