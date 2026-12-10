@@ -1,0 +1,150 @@
+package privacy
+
+import "testing"
+
+func TestNormalize(t *testing.T) {
+	tests := map[string]string{
+		"  moi   kaikki \n\n mitä  kuuluu ": "moi kaikki mitä kuuluu",
+		"\x01ACTION waves\x01":              "ACTION waves",
+		"\x02bold\x02 \x0304colour\x03":     "bold 04colour",
+		"/quit hah":                         "quit hah",
+		"!op me":                            "op me",
+		" / ! /join #x":                     "join #x",
+		"line1\r\nPRIVMSG #x :injected":     "line1 PRIVMSG #x :injected",
+		"zero\u200bwidth":                   "zerowidth",
+		"\t\n":                              "",
+		"hyvää päivää":                      "hyvää päivää",
+	}
+	for in, want := range tests {
+		if got := Normalize(in); got != want {
+			t.Errorf("Normalize(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestIdentityTermsDrop(t *testing.T) {
+	s := NewScrubber(PolicyDrop, 3)
+	s.SetIdentity("nick", "Kahvi[bot]")
+	s.SetIdentity("host", "dsl-42.example-isp.fi")
+	s.SetIdentity("realname", "Matti Meikäläinen")
+	s.SetIdentity("user", "~kahvi", "ab") // "ab" is too short to be used
+
+	drop := []string{
+		"olen kahvi{bot}",                     // rfc1459 case folding
+		"KAHVI[BOT]: moi",                     // upper case
+		"yhteys dsl-42.EXAMPLE-ISP.fi kautta", // host name, any case
+		"nimeni on Matti Meikäläinen",
+		"käyttäjä kahvi",
+	}
+	for _, text := range drop {
+		if r := s.Clean(text, nil); !r.Dropped {
+			t.Errorf("Clean(%q) = %q, want dropped", text, r.Text)
+		}
+	}
+
+	keep := []string{
+		"kahvila on kiva", // "kahvi" only as part of a longer word
+		"abc",             // short term ignored
+		"tämä on ihan tavallinen viesti",
+	}
+	for _, text := range keep {
+		if r := s.Clean(text, nil); r.Dropped {
+			t.Errorf("Clean(%q) dropped (%s), want kept", text, r.Reason)
+		}
+	}
+}
+
+func TestSetIdentityReplaces(t *testing.T) {
+	s := NewScrubber(PolicyDrop, 3)
+	s.SetIdentity("nick", "oldnick")
+	s.SetIdentity("nick", "newnick")
+	if r := s.Clean("oldnick", nil); r.Dropped {
+		t.Error("old nick still filtered after replacement")
+	}
+	if r := s.Clean("newnick", nil); !r.Dropped {
+		t.Error("new nick not filtered")
+	}
+}
+
+func TestIPAddresses(t *testing.T) {
+	s := NewScrubber(PolicyOff, 3)
+	drop := []string{
+		"osoite on 198.51.100.20",
+		"192.0.2.1:6667",
+		"yhdistä [2001:db8::1]:6697",
+		"fe80::1%eth0",
+		"::ffff:10.1.2.3",
+		"2001:0db8:85a3:0000:0000:8a2e:0370:7334",
+		"palvelin on 2001:db8::1.",
+	}
+	for _, text := range drop {
+		if r := s.Clean(text, nil); !r.Dropped || r.Reason != "ip-address" {
+			t.Errorf("Clean(%q) = %+v, want ip-address drop", text, r)
+		}
+	}
+	keep := []string{
+		"kello on 12:30:45",
+		"versio 1.2.3",
+		"suhde 3:2",
+		"hymiö :: tai :)",
+		"999.999.999.999 ei ole osoite",
+	}
+	for _, text := range keep {
+		if r := s.Clean(text, nil); r.Dropped {
+			t.Errorf("Clean(%q) dropped (%s), want kept", text, r.Reason)
+		}
+	}
+}
+
+func TestMemberNicksDrop(t *testing.T) {
+	s := NewScrubber(PolicyDrop, 3)
+	members := []string{"Pekka", "jo", "x_y"}
+	if r := s.Clean("pekka: samaa mieltä", members); !r.Dropped {
+		t.Error("member nick not dropped")
+	}
+	if r := s.Clean("jo nyt on kumma", members); r.Dropped {
+		t.Error("nick shorter than minimum should be ignored")
+	}
+	if r := s.Clean("pekkala on paikka", members); r.Dropped {
+		t.Error("nick as part of longer word should not match")
+	}
+	if r := s.Clean("x_y", members); !r.Dropped {
+		t.Error("nick with special chars not dropped")
+	}
+}
+
+func TestMemberNicksRedact(t *testing.T) {
+	s := NewScrubber(PolicyRedact, 3)
+	members := []string{"Pekka", "Liisa"}
+	tests := map[string]string{
+		"pekka: samaa mieltä":        "samaa mieltä",
+		"kuten PEKKA ja liisa sanoi": "kuten ja sanoi",
+		"pekka, liisa: moi":          "moi",
+		"ei nickejä tässä":           "ei nickejä tässä",
+	}
+	for in, want := range tests {
+		r := s.Clean(in, members)
+		if r.Dropped || r.Text != want {
+			t.Errorf("Clean(%q) = %+v, want %q", in, r, want)
+		}
+	}
+	if r := s.Clean("pekka:", members); !r.Dropped {
+		t.Error("message that is only a nick should be dropped")
+	}
+}
+
+func TestMemberNicksOff(t *testing.T) {
+	s := NewScrubber(PolicyOff, 3)
+	if r := s.Clean("pekka: moi", []string{"pekka"}); r.Dropped || r.Text != "pekka: moi" {
+		t.Errorf("got %+v", r)
+	}
+}
+
+func TestEmpty(t *testing.T) {
+	s := NewScrubber(PolicyDrop, 3)
+	for _, text := range []string{"", "   ", "\x01\x01", "///"} {
+		if r := s.Clean(text, nil); !r.Dropped {
+			t.Errorf("Clean(%q) = %q, want dropped", text, r.Text)
+		}
+	}
+}
