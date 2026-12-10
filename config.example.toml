@@ -1,0 +1,75 @@
+# ircbot configuration. Copy to config.toml and edit:
+#   cp config.example.toml config.toml && chmod 600 config.toml
+#
+# Durations are strings such as "30s", "2m" or "1h".
+# Unknown keys are reported as errors, so typos don't go unnoticed.
+
+[server]
+host = "irc.example.net"   # pick an IRCnet server near you
+port = 6697
+tls = true                 # check that the server supports TLS on this port
+# Server password, if the server needs one. Prefer the environment
+# variable IRCBOT_SERVER_PASSWORD so it isn't stored on disk.
+password = ""
+connect_timeout = "30s"
+ping_interval = "2m"       # PING the server after this much silence
+ping_timeout = "1m"        # reconnect if nothing arrives after our PING
+# IRCnet servers may ban clients that reconnect too fast; keep these generous.
+reconnect_min = "30s"
+reconnect_max = "10m"
+
+[identity]
+# The nick is never given to the language model and is filtered from
+# everything the bot says. IRCnet allows at most 9 characters.
+nick = "changeme"
+# Tried in order if the nick is taken. IRCnet locks a nick for a while after
+# a disconnect, so a fallback is useful. After these, random digits are used.
+alt_nicks = []
+# Shown to anyone who runs WHOIS. Don't use your login name or real name.
+username = "irc"
+realname = "-"
+
+[channel]
+# The one channel the bot joins. On IRCnet, "!" channels have a 5-character
+# ID prefix: join an existing one as "!name", create one with "!!name".
+name = "#changeme"
+# Channel key (+k), if any. Prefer the environment variable IRCBOT_CHANNEL_KEY.
+key = ""
+rejoin_delay = "1m"        # wait before rejoining after a kick
+
+[bot]
+# Log what the bot would say instead of saying it. Can be toggled at runtime
+# with: ircbotctl listen-only off
+listen_only = true
+quit_message = ""          # visible to the channel; leave empty
+max_lines = 2              # longest reply, in IRC lines
+
+[flood]
+# Send at most `burst` lines at once, then one line per `interval`.
+burst = 4
+interval = "2s"
+
+[privacy]
+# What to do when a reply contains another channel member's nick:
+#   "drop"   - don't send the reply at all (safest)
+#   "redact" - remove the nick and send the rest
+#   "off"    - allow nicks
+member_nick_policy = "drop"
+# Nicks shorter than this are not filtered (they match ordinary words too often).
+min_nick_length = 3
+# Also never say this machine's host name or your login name.
+protect_system_identity = true
+# Anything else the bot must never say, e.g. your real name or home town.
+# Messages containing any of these are dropped (case-insensitive).
+extra_terms = []
+
+[control]
+# Local control socket used by ircbotctl (and a future GUI). It is a Unix
+# socket readable only by your user; no network port is opened.
+enabled = true
+# Default: $XDG_RUNTIME_DIR/ircbot/control.sock
+# socket = "$XDG_RUNTIME_DIR/ircbot/control.sock"
+
+[log]
+level = "info"             # debug logs every protocol line
+format = "text"            # or "json"
