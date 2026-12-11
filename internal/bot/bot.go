@@ -189,6 +189,9 @@ func (b *Bot) Say(text string) (string, error) {
 	if res.Dropped {
 		b.filtered.Add(1)
 		b.log.Warn("reply dropped by privacy filter", "reason", res.Reason)
+		// The text may contain the very term that was filtered; only log it at
+		// debug level, for tuning. Logs stay local.
+		b.log.Debug("dropped reply text", "text", text)
 		return "", ErrFiltered
 	}
 	if res.Reason != "" {
