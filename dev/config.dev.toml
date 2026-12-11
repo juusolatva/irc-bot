@@ -1,4 +1,8 @@
 # Configuration for the local Ergo test server (dev/docker-compose.yml).
+#
+# Edit the [[llm.backend]] URLs below, or copy this file to
+# dev/config.dev.local.toml (ignored by git) and edit that: "make dev-run"
+# uses the local file when it exists.
 
 [server]
 host = "127.0.0.1"
@@ -34,7 +38,7 @@ timeout = "2m"
 
 [[llm.backend]]
 name = "ollama"
-base_url = "http://llm.example.test:11434/v1"
+base_url = "http://localhost:11434/v1"
 model = "gemma4:12b-it-qat"
 reasoning_effort = "none"
 

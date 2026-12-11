@@ -21,8 +21,11 @@ dev-server:
 dev-server-stop:
 	docker compose -f dev/docker-compose.yml down
 
+# Uses dev/config.dev.local.toml (git-ignored, for your own endpoints) if present.
+DEV_CONFIG := $(firstword $(wildcard dev/config.dev.local.toml) dev/config.dev.toml)
+
 dev-run: build
-	./bin/ircbot -config dev/config.dev.toml
+	./bin/ircbot -config $(DEV_CONFIG)
 
 clean:
 	rm -rf bin/
