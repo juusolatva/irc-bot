@@ -1,0 +1,1 @@
+Kanavalla sinua puhutellaan sanalla {wake_words}. Kun joku käyttää sitä, viesti on osoitettu sinulle.

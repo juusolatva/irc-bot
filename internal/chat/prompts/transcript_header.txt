@@ -1,0 +1,1 @@
+Kanavan viimeisimmät viestit vanhimmasta uusimpaan. "Joku:" on jonkun muun viesti, "Sinä:" on oma aiempi viestisi ja "*" tarkoittaa toimintoa.

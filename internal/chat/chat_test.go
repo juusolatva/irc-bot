@@ -314,6 +314,39 @@ func TestPrompts(t *testing.T) {
 	}
 }
 
+// The prompt texts are plain files that are easy to edit; these checks keep
+// them in step with the code that depends on their wording.
+func TestPromptFiles(t *testing.T) {
+	// Privacy rules that must survive edits to prompts/rules.txt
+	// (AGENTS.md, privacy invariants 1 and 6).
+	for _, want := range []string{"anonyymi", "nimimerkki", "älä väitä olevasi ihminen"} {
+		if !strings.Contains(rules, want) {
+			t.Errorf("prompts/rules.txt lacks %q", want)
+		}
+	}
+	if !strings.Contains(wakeWordsLine, wakeWordsPlaceholder) {
+		t.Errorf("prompts/wake_words.txt lacks %s", wakeWordsPlaceholder)
+	}
+	sys := SystemPrompt(Prompt{WakeWords: []string{"kahvi", "tee"}})
+	if strings.Contains(sys, wakeWordsPlaceholder) || !strings.Contains(sys, `"kahvi" tai "tee"`) {
+		t.Errorf("wake words not filled in:\n%s", sys)
+	}
+	// Transcript writes these labels; the header has to explain them.
+	for _, label := range []string{`"Joku:"`, `"Sinä:"`} {
+		if !strings.Contains(transcriptHeader, label) {
+			t.Errorf("prompts/transcript_header.txt does not explain %s", label)
+		}
+	}
+	// JudgeSaysYes has to understand the answer the question asks for.
+	if !strings.Contains(judgeQuestion, "KYLLÄ") || !JudgeSaysYes("KYLLÄ") {
+		t.Errorf("prompts/judge.txt and JudgeSaysYes disagree: %q", judgeQuestion)
+	}
+	// CleanReply treats "-" as nothing to say; the rules must offer it.
+	if !strings.HasSuffix(rules, "-") || CleanReply("-", 300) != "" {
+		t.Error("prompts/rules.txt no longer ends with the \"-\" for nothing to say")
+	}
+}
+
 func TestPromptInstructions(t *testing.T) {
 	const inst = "Älä kysele jatkuvasti."
 	for _, persona := range []string{"", "Olet merirosvo."} {

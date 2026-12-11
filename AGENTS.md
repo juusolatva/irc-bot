@@ -41,8 +41,10 @@ These are enforced in code and covered by tests. Keep them that way.
    - `bot.onPrivmsg` removes the bot's nicks, host and server names, and
      other members' nicks from incoming text (`privacy.Scrubber.Redact`)
      before handlers see it.
-   - The prompt (`internal/chat/prompt.go`) never contains the nick, server,
-     channel members or connection details. Config validation rejects a
+   - The prompt (`internal/chat/prompt.go`, texts in `internal/chat/prompts/`)
+     never contains the nick, server, channel members or connection details.
+     `prompts/rules.txt` is compiled in and not configurable at runtime;
+     `TestPromptFiles` checks that its privacy rules are still there. Config validation rejects a
      `chat.persona` or `chat.instructions` that contains the nick.
 2. **Everything sent to the channel goes through `bot.Say`.** It runs
    `privacy.Scrubber.Clean`, which normalises the text to one line and drops
@@ -73,6 +75,7 @@ internal/irc/      protocol: parse/encode, client, flood control, reconnect, nic
 internal/bot/      channel join/rejoin, member tracking, event dispatch, Say()
 internal/privacy/  Clean (outgoing) and Redact (incoming) filters
 internal/chat/     chatbot: history, reply gate, prompts, reply cleanup, timing
+internal/chat/prompts/  prompt texts (*.txt, embedded with go:embed)
 internal/llm/      OpenAI-compatible client, backend failover, reasoning stripping
 internal/control/  Unix socket, line-delimited JSON protocol
 internal/config/   TOML config, defaults, validation (unknown keys are errors)
