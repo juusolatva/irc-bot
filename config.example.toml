@@ -87,16 +87,27 @@ retry_after = "1m"         # skip a failed backend for this long
 # OpenAI-compatible servers, tried in order: the first one that works answers.
 # The API key can also come from IRCBOT_LLM_API_KEY (local servers need none).
 [[llm.backend]]
-name = "ollama"
-base_url = "http://localhost:11434/v1"
-model = "gemma4:12b-it-qat"
-reasoning_effort = "none"  # turn "thinking" off; it only adds delay here
-
-[[llm.backend]]
 name = "lmstudio"
 base_url = "http://localhost:1234/v1"
 model = "google/gemma-4-12b"
 reasoning_effort = "none"  # without this, LM Studio's Gemma may think until max_tokens and say nothing
+# Load the model when the bot starts, when the config is reloaded and when
+# chat is turned on, so the first reply doesn't wait for it. Only this
+# backend is warmed up; a failed warm-up never falls back to another backend.
+warm_up = true
+# LM Studio only: how long LM Studio keeps the model loaded while idle, when
+# it loaded the model on demand. Applies to this model only; LM Studio's
+# global setting stays as it is. Leave unset for other servers.
+ttl = "4h"
+
+# Fallback, used only when the backend above fails. warm_up is off (the
+# default): a server shared with other software should load the model only
+# when a reply actually needs it.
+[[llm.backend]]
+name = "ollama"
+base_url = "http://localhost:11434/v1"
+model = "gemma4:12b-it-qat"
+reasoning_effort = "none"  # turn "thinking" off; it only adds delay here
 
 [chat]
 # Reply at all. Can be toggled at runtime: ircbotctl chat on|off

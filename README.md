@@ -185,9 +185,17 @@ ircbotctl chat off        # stop replying, keep listening
 ircbotctl status          # includes reply counts, model latency and last error
 ```
 
-**Tip:** Ollama unloads idle models after 5 minutes by default, and loading
-one again takes 30–50 s. To keep replies quick, set `OLLAMA_KEEP_ALIVE`
-(e.g. `1h`) on the Ollama server.
+**Model loading:** servers unload idle models (Ollama after 5 minutes by
+default, LM Studio after 60), and loading one again takes 30–50 s. Two
+per-backend options help:
+
+- `warm_up = true` loads the model when the bot starts, on reload and on
+  `ircbotctl chat on`, instead of on the first reply. Only backends with
+  this option are warmed up, and a failed warm-up never falls back to
+  another backend. Leave it off on a server shared with other software.
+- `ttl = "4h"` (LM Studio only) keeps this model loaded longer while idle,
+  without changing LM Studio's global setting. For Ollama, the equivalent
+  is `OLLAMA_KEEP_ALIVE` on the server, which affects every model.
 
 ## Ideas for later
 

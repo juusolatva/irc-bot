@@ -46,6 +46,8 @@ func run(configPath string) error {
 	a.chat = chat.New(cfg.Chat, cfg.LLM, log.With("component", "chat"))
 	a.bot = bot.New(cfg, log, bot.LogHandler{Log: log.With("component", "channel")}, a.chat)
 
+	a.ctx = ctx
+	a.chat.WarmUp(ctx)
 	go a.reloadOnSIGHUP(ctx)
 
 	ctlDone := make(chan error, 1)
@@ -75,6 +77,7 @@ func run(configPath string) error {
 // app ties the bot and the chatbot together for the control interface.
 type app struct {
 	path string
+	ctx  context.Context // cancelled on shutdown; ends warm-ups
 	log  *slog.Logger
 	bot  *bot.Bot
 	chat *chat.Handler
@@ -100,6 +103,9 @@ func (a *app) SetChatEnabled(on bool) error {
 		return errors.New("no [[llm.backend]] configured; add one and reload")
 	}
 	a.chat.SetEnabled(on)
+	if on {
+		a.chat.WarmUp(a.ctx)
+	}
 	return nil
 }
 
@@ -122,6 +128,7 @@ func (a *app) Reload() error {
 	a.mu.Unlock()
 
 	a.chat.Reconfigure(cfg.Chat, cfg.LLM)
+	a.chat.WarmUp(a.ctx)
 	a.log.Info("reloaded chat and llm settings", "chat", cfg.Chat.Enabled, "model", a.chat.Status().Model)
 
 	for name, pair := range map[string][2]any{

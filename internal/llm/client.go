@@ -32,6 +32,11 @@ type Backend struct {
 	Model           string
 	APIKey          string
 	ReasoningEffort string
+	// WarmUp makes WarmUp load this backend's model ahead of the first reply.
+	WarmUp bool
+	// TTL, when set, is sent as LM Studio's "ttl" field: how long the server
+	// keeps a model it loaded on demand while idle. Whole seconds.
+	TTL time.Duration
 }
 
 // Options apply to every request.
@@ -93,7 +98,7 @@ func (c *Client) Complete(ctx context.Context, msgs []Message) (Result, error) {
 			continue
 		}
 		start := time.Now()
-		text, err := c.complete(ctx, b, msgs)
+		text, err := c.complete(ctx, b, msgs, c.opts.MaxTokens)
 		if err == nil {
 			c.markUp(i)
 			return Result{Text: StripReasoning(text), Backend: b.Name, Elapsed: time.Since(start)}, nil
@@ -106,6 +111,46 @@ func (c *Client) Complete(ctx context.Context, msgs []Message) (Result, error) {
 		errs = append(errs, fmt.Errorf("%s: %w", b.Name, err))
 	}
 	return Result{}, errors.Join(append([]error{ErrNoBackend}, errs...)...)
+}
+
+// warmUpMessages is the smallest useful request: it makes the server load
+// the model and costs one generated token.
+var warmUpMessages = []Message{{Role: "user", Content: "ok"}}
+
+// WarmUp asks each backend that has WarmUp set to load its model now, so the
+// first reply doesn't wait for it. Unlike Complete it never falls back to
+// other backends, so it never loads a model on a server that wasn't chosen
+// for it, and a failure doesn't mark the backend down. It returns how many
+// backends answered.
+func (c *Client) WarmUp(ctx context.Context) int {
+	ok := 0
+	for _, b := range c.backends {
+		if !b.WarmUp {
+			continue
+		}
+		start := time.Now()
+		if _, err := c.complete(ctx, b, warmUpMessages, 1); err != nil {
+			if ctx.Err() != nil {
+				return ok
+			}
+			c.log.Warn("model warm-up failed", "backend", b.Name, "err", err)
+			continue
+		}
+		ok++
+		c.log.Info("model warmed up", "backend", b.Name, "model", b.Model,
+			"elapsed", time.Since(start).Round(time.Millisecond))
+	}
+	return ok
+}
+
+// HasWarmUp reports whether any backend has WarmUp set.
+func (c *Client) HasWarmUp() bool {
+	for _, b := range c.backends {
+		if b.WarmUp {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Client) isDown(i int) bool {
@@ -133,6 +178,7 @@ type chatRequest struct {
 	MaxTokens       int       `json:"max_tokens,omitempty"`
 	Stream          bool      `json:"stream"`
 	ReasoningEffort string    `json:"reasoning_effort,omitempty"`
+	TTL             int64     `json:"ttl,omitempty"` // seconds; LM Studio only
 }
 
 type chatResponse struct {
@@ -147,13 +193,14 @@ type chatResponse struct {
 	} `json:"error"`
 }
 
-func (c *Client) complete(ctx context.Context, b Backend, msgs []Message) (string, error) {
+func (c *Client) complete(ctx context.Context, b Backend, msgs []Message, maxTokens int) (string, error) {
 	body, err := json.Marshal(chatRequest{
 		Model:           b.Model,
 		Messages:        msgs,
 		Temperature:     c.opts.Temperature,
-		MaxTokens:       c.opts.MaxTokens,
+		MaxTokens:       maxTokens,
 		ReasoningEffort: b.ReasoningEffort,
+		TTL:             int64(b.TTL / time.Second),
 	})
 	if err != nil {
 		return "", err

@@ -30,6 +30,7 @@ type Handler struct {
 	history  *History
 	gate     *Gate
 	busy     bool
+	warming  bool
 	cancel   context.CancelFunc // cancels the pending reply
 	stats    stats
 
@@ -70,6 +71,7 @@ func (h *Handler) Reconfigure(chatCfg config.Chat, llmCfg config.LLM) {
 		backends[i] = llm.Backend{
 			Name: b.Name, BaseURL: b.BaseURL, Model: b.Model,
 			APIKey: b.APIKey, ReasoningEffort: b.ReasoningEffort,
+			WarmUp: b.WarmUp, TTL: b.TTL,
 		}
 	}
 	client := llm.NewClient(backends, llm.Options{
@@ -90,6 +92,34 @@ func (h *Handler) Reconfigure(chatCfg config.Chat, llmCfg config.LLM) {
 	h.client = client
 	h.model = model
 	h.history.Configure(chatCfg.HistoryLines, chatCfg.HistoryMaxAge)
+}
+
+// WarmUp loads the model in the background on the backends that have
+// warm_up set, so the first reply doesn't wait for it. It does nothing when
+// chat is disabled, no backend has warm_up, or a warm-up is already running.
+// The returned channel is closed when the warm-up is done (at once if none
+// was started).
+func (h *Handler) WarmUp(ctx context.Context) <-chan struct{} {
+	done := make(chan struct{})
+	h.mu.Lock()
+	client, enabled, warming := h.client, h.settings.Enabled, h.warming
+	start := enabled && !warming && client.HasWarmUp()
+	if start {
+		h.warming = true
+	}
+	h.mu.Unlock()
+	if !start {
+		close(done)
+		return done
+	}
+	go func() {
+		defer close(done)
+		client.WarmUp(ctx)
+		h.mu.Lock()
+		h.warming = false
+		h.mu.Unlock()
+	}()
+	return done
 }
 
 // SetEnabled turns replying on or off at runtime. When turned off, a reply

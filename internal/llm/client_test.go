@@ -79,8 +79,10 @@ func TestOmitsReasoningEffortWhenUnset(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var raw map[string]any
 		json.NewDecoder(r.Body).Decode(&raw)
-		if _, ok := raw["reasoning_effort"]; ok {
-			t.Error("reasoning_effort sent although not configured")
+		for _, k := range []string{"reasoning_effort", "ttl"} {
+			if _, ok := raw[k]; ok {
+				t.Errorf("%s sent although not configured", k)
+			}
 		}
 		w.Write([]byte(`{"choices":[{"message":{"content":"ok"}}]}`))
 	}))
@@ -88,6 +90,71 @@ func TestOmitsReasoningEffortWhenUnset(t *testing.T) {
 	c := NewClient([]Backend{{BaseURL: srv.URL, Model: "m"}}, testOpts(), discard())
 	if _, err := c.Complete(context.Background(), nil); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSendsTTLWhenSet(t *testing.T) {
+	srv, _ := fakeAPI(t, 200, ptr("ok"), func(_ *http.Request, req chatRequest) {
+		if req.TTL != 14400 {
+			t.Errorf("ttl = %d, want 14400", req.TTL)
+		}
+	})
+	c := NewClient([]Backend{{BaseURL: srv.URL + "/v1", Model: "m", TTL: 4 * time.Hour}}, testOpts(), discard())
+	if _, err := c.Complete(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWarmUpOnlyMarkedBackends(t *testing.T) {
+	shared, sharedCalls := fakeAPI(t, 200, ptr("ok"), nil)
+	own, ownCalls := fakeAPI(t, 200, ptr("ok"), func(_ *http.Request, req chatRequest) {
+		if req.MaxTokens != 1 || req.Model != "own" || req.TTL != 600 {
+			t.Errorf("warm-up request = %+v", req)
+		}
+	})
+	c := NewClient([]Backend{
+		{Name: "shared", BaseURL: shared.URL + "/v1", Model: "m"},
+		{Name: "own", BaseURL: own.URL + "/v1", Model: "own", WarmUp: true, TTL: 10 * time.Minute},
+	}, testOpts(), discard())
+	if !c.HasWarmUp() {
+		t.Error("HasWarmUp() = false")
+	}
+	if n := c.WarmUp(context.Background()); n != 1 {
+		t.Errorf("WarmUp() = %d, want 1", n)
+	}
+	if sharedCalls.Load() != 0 || ownCalls.Load() != 1 {
+		t.Errorf("calls: shared %d, own %d; want 0, 1", sharedCalls.Load(), ownCalls.Load())
+	}
+}
+
+func TestWarmUpFailureNeitherFallsBackNorMarksDown(t *testing.T) {
+	own, ownCalls := fakeAPI(t, 500, nil, nil)
+	shared, sharedCalls := fakeAPI(t, 200, ptr("moi"), nil)
+	c := NewClient([]Backend{
+		{Name: "own", BaseURL: own.URL + "/v1", Model: "m", WarmUp: true},
+		{Name: "shared", BaseURL: shared.URL + "/v1", Model: "m"},
+	}, testOpts(), discard())
+	if n := c.WarmUp(context.Background()); n != 0 {
+		t.Errorf("WarmUp() = %d, want 0", n)
+	}
+	if sharedCalls.Load() != 0 {
+		t.Fatal("warm-up fell back to the shared backend")
+	}
+	// The failed warm-up must not mark the backend down: the next reply still
+	// tries it first.
+	if _, err := c.Complete(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if ownCalls.Load() != 2 {
+		t.Errorf("own backend calls = %d, want 2", ownCalls.Load())
+	}
+}
+
+func TestNoWarmUpByDefault(t *testing.T) {
+	srv, calls := fakeAPI(t, 200, ptr("ok"), nil)
+	c := NewClient([]Backend{{BaseURL: srv.URL + "/v1", Model: "m"}}, testOpts(), discard())
+	if c.HasWarmUp() || c.WarmUp(context.Background()) != 0 || calls.Load() != 0 {
+		t.Error("backend without warm_up was warmed up")
 	}
 }
 

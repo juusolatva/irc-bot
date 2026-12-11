@@ -115,6 +115,9 @@ func TestValidate(t *testing.T) {
 		"policy":          func(c *Config) { c.Privacy.MemberNickPolicy = "maybe" },
 		"max lines":       func(c *Config) { c.Bot.MaxLines = 0 },
 		"log level":       func(c *Config) { c.Log.Level = "loud" },
+		"sub-second ttl": func(c *Config) {
+			c.LLM.Backends = []LLMBackend{{BaseURL: "http://192.0.2.1:1234/v1", Model: "m", TTL: 500 * time.Millisecond}}
+		},
 	}
 	for name, mutate := range tests {
 		t.Run(name, func(t *testing.T) {

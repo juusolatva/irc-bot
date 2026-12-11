@@ -34,6 +34,14 @@ type LLMBackend struct {
 	// ReasoningEffort is sent as reasoning_effort when set. "none" turns
 	// thinking off on Ollama and LM Studio for models that allow it.
 	ReasoningEffort string `toml:"reasoning_effort"`
+	// WarmUp loads the model when the bot starts, when the config is
+	// reloaded and when chat is turned on, instead of on the first reply.
+	// Off by default: a shared server (e.g. Ollama used by other software)
+	// should only load the model when a reply actually needs it.
+	WarmUp bool `toml:"warm_up"`
+	// TTL is sent as LM Studio's "ttl" field: how long LM Studio keeps the
+	// model loaded while idle, if it loaded it on demand. 0 = not sent.
+	TTL time.Duration `toml:"ttl"`
 }
 
 type Chat struct {
@@ -157,6 +165,9 @@ func (c *Config) validateChat(add func(string, ...any)) {
 		}
 		if strings.ContainsAny(b.ReasoningEffort, " \t\r\n") {
 			add("llm.backend[%d].reasoning_effort is invalid", i)
+		}
+		if b.TTL != 0 && b.TTL < time.Second {
+			add("llm.backend[%d].ttl must be 0 (not sent) or at least 1s", i)
 		}
 	}
 	if l.Timeout <= 0 {

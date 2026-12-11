@@ -316,3 +316,33 @@ func TestHandlerQueuesWakeWordWhileBusy(t *testing.T) {
 		t.Error("queued reply prompt lacks the wake-word line")
 	}
 }
+
+func TestHandlerWarmUp(t *testing.T) {
+	f := &fakeLLM{}
+	url := f.serve(t)
+	h := newTestHandler(t, url, nil)
+	ctx := context.Background()
+
+	// The test backend has no warm_up: nothing is sent.
+	<-h.WarmUp(ctx)
+	if f.promptCount() != 0 {
+		t.Fatal("warmed up a backend without warm_up")
+	}
+
+	lc := config.Default().LLM
+	lc.Timeout = 5 * time.Second
+	lc.Backends = []config.LLMBackend{{Name: "fake", BaseURL: url, Model: "m", WarmUp: true}}
+	cs := chatSettings()
+	cs.Enabled = false
+	h.Reconfigure(cs, lc)
+	<-h.WarmUp(ctx)
+	if f.promptCount() != 0 {
+		t.Fatal("warmed up while chat is disabled")
+	}
+
+	h.SetEnabled(true)
+	<-h.WarmUp(ctx)
+	if f.promptCount() != 1 {
+		t.Fatalf("warm-up requests = %d, want 1", f.promptCount())
+	}
+}
