@@ -1,4 +1,4 @@
-.PHONY: build test check fmt dev-server dev-server-stop dev-run clean
+.PHONY: build dist test check fmt dev-server dev-server-stop dev-run clean
 
 build:
 	go build -o bin/ ./cmd/...
@@ -27,5 +27,16 @@ DEV_CONFIG := $(firstword $(wildcard dev/config.dev.local.toml) dev/config.dev.t
 dev-run: build
 	./bin/ircbot -config $(DEV_CONFIG)
 
+# Static linux/amd64 package for another machine (e.g. a homelab server).
+# -trimpath keeps local file paths (and thus the login name) out of the binary.
+DIST := dist/ircbot-linux-amd64
+dist:
+	rm -rf $(DIST) $(DIST).tar.gz
+	mkdir -p $(DIST)
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o $(DIST)/ ./cmd/...
+	cp config.example.toml README.md $(DIST)/
+	tar -C dist -czf $(DIST).tar.gz ircbot-linux-amd64
+	@echo "built $(DIST).tar.gz"
+
 clean:
-	rm -rf bin/
+	rm -rf bin/ dist/

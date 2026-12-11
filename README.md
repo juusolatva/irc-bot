@@ -77,6 +77,25 @@ what it would say without sending anything.
 To run the bot in the background as a systemd user service, see
 `contrib/ircbot.service`.
 
+## Running on another machine
+
+`make dist` builds a static linux/amd64 package (no Go needed on the target):
+
+```sh
+make dist
+scp dist/ircbot-linux-amd64.tar.gz server:
+ssh server
+tar xzf ircbot-linux-amd64.tar.gz && cd ircbot-linux-amd64
+cp config.example.toml config.toml && chmod 600 config.toml && $EDITOR config.toml
+tmux new -s ircbot
+./ircbot -config config.toml 2>&1 | tee -a ircbot.log
+# detach: Ctrl+b d    reattach: tmux attach -t ircbot
+```
+
+Control it from another shell on the same machine with
+`./ircbotctl -config config.toml status` (reading the socket path from the
+config file avoids surprises when `XDG_RUNTIME_DIR` differs between shells).
+
 ## Control
 
 `ircbotctl` talks to the running bot through a Unix socket (default
