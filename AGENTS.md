@@ -49,8 +49,12 @@ These are enforced in code and covered by tests. Keep them that way.
    `irc.Client.Privmsg` on the channel from anywhere else.
 3. **The IRC layer is silent.**
    - It never answers CTCP, private messages or notices.
-   - The only protocol replies are registration, PONG and keepalive PING.
-   - It sends an empty QUIT message and sets user mode `+i`.
+   - The only protocol replies are registration (including the user mode
+     `+i` request and query), PONG and keepalive PING.
+   - It sends an empty QUIT message.
+   - It sets user mode `+i`. `irc.Client.Invisible` reports whether the
+     server has confirmed it; the bot joins only after that, and the client
+     sets `+i` again if it is removed.
 4. **Wake words must not overlap the nick.** Config validation rejects this,
    because people say wake words openly.
 5. **Message text in logs:** logs are local. Text the privacy filter dropped

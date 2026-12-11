@@ -91,6 +91,69 @@ func TestClientRegistrationAndPing(t *testing.T) {
 	conn.Expect("PRIVMSG #chan :hello world")
 }
 
+func TestClientSetsInvisible(t *testing.T) {
+	srv := irctest.NewServer(t)
+	c, _, _ := startClient(t, testConfig(srv.Port()), &recorder{})
+
+	conn := srv.Accept()
+	conn.Expect("USER")
+	conn.Welcome("testbot")
+	conn.ExpectExact("MODE testbot +i")
+	conn.ExpectExact("MODE testbot")
+	if c.Invisible() {
+		t.Fatal("invisible before the server confirmed it")
+	}
+
+	// Modes on other targets don't count.
+	conn.Send(":irc.test MODE someone :+i", ":irc.test 324 testbot #chan +i")
+	conn.ExpectNothing(100 * time.Millisecond)
+	if c.Invisible() {
+		t.Fatal("invisible after someone else's mode change")
+	}
+
+	conn.Send(":irc.test 221 testbot +wi")
+	irctest.WaitFor(t, c.Invisible)
+
+	// Removing an unrelated mode keeps +i and sends nothing.
+	conn.Send(":testbot MODE testbot :-w")
+	conn.ExpectNothing(100 * time.Millisecond)
+	if !c.Invisible() {
+		t.Fatal("+i lost after -w")
+	}
+
+	// Removing +i makes the client set it again.
+	conn.Send(":oper!o@h MODE testbot :+w-i")
+	conn.ExpectExact("MODE testbot +i")
+	if c.Invisible() {
+		t.Error("still invisible after -i")
+	}
+	conn.Send(":testbot MODE testbot :+i")
+	irctest.WaitFor(t, c.Invisible)
+
+	// RPL_UMODEIS replaces the mode set.
+	conn.Send(":irc.test 221 testbot +w")
+	irctest.WaitFor(t, func() bool { return !c.Invisible() })
+}
+
+func TestClientInvisibleResetsOnReconnect(t *testing.T) {
+	srv := irctest.NewServer(t)
+	c, _, _ := startClient(t, testConfig(srv.Port()), &recorder{})
+
+	conn := srv.Accept()
+	conn.Expect("USER")
+	conn.Welcome("testbot")
+	conn.ConfirmInvisible("testbot")
+	irctest.WaitFor(t, c.Invisible)
+	conn.Raw.Close()
+	irctest.WaitFor(t, func() bool { return !c.Invisible() })
+
+	conn2 := srv.Accept()
+	conn2.Expect("USER")
+	conn2.Welcome("testbot")
+	conn2.ConfirmInvisible("testbot")
+	irctest.WaitFor(t, c.Invisible)
+}
+
 func TestClientNickFallback(t *testing.T) {
 	srv := irctest.NewServer(t)
 	cfg := testConfig(srv.Port())
@@ -126,7 +189,8 @@ func TestClientNeverAnswersCTCP(t *testing.T) {
 	conn := srv.Accept()
 	conn.Expect("USER")
 	conn.Welcome("testbot")
-	irctest.WaitFor(t, c.Registered)
+	conn.ConfirmInvisible("testbot")
+	irctest.WaitFor(t, c.Invisible)
 
 	for _, q := range []string{"VERSION", "TIME", "PING 123", "CLIENTINFO", "USERINFO", "SOURCE", "FINGER"} {
 		conn.Send(":someone!x@y PRIVMSG testbot :\x01" + q + "\x01")

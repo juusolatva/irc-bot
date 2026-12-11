@@ -45,6 +45,7 @@ type Bot struct {
 	mu          sync.Mutex
 	ctx         context.Context
 	joined      bool
+	joinPending bool // join once the server confirms user mode +i
 	anonymous   bool
 	members     map[string]string // folded nick -> nick
 	rejoinTimer *time.Timer
@@ -267,6 +268,7 @@ func (b *Bot) HandleDisconnect(_ *irc.Client, _ error) {
 	b.mu.Lock()
 	wasJoined := b.joined
 	b.joined = false
+	b.joinPending = false
 	b.members = make(map[string]string)
 	if b.rejoinTimer != nil {
 		b.rejoinTimer.Stop()
@@ -284,6 +286,8 @@ func (b *Bot) HandleMessage(c *irc.Client, m *irc.Message) {
 	switch m.Command {
 	case "001":
 		b.onWelcome(c, m)
+	case "MODE", "221": // user mode change or RPL_UMODEIS
+		b.joinIfInvisible(c)
 	case "JOIN":
 		b.onJoin(c, src, m.Param(0))
 	case "PART":
@@ -323,8 +327,29 @@ func (b *Bot) onWelcome(c *irc.Client, m *irc.Message) {
 			b.scrubber.SetIdentity("welcome-host", nonDefault(s.User, config.Default().Identity.Username), s.Host)
 		}
 	}
-	_ = c.Send(irc.NewMessage("MODE", c.Nick(), "+i"))
-	b.join()
+	// The client has requested user mode +i. Wait for the server to confirm
+	// it before joining, so the bot is never on the channel while visible to
+	// wildcard WHOIS and WHO.
+	b.log.Info("waiting for the server to confirm user mode +i before joining")
+	b.mu.Lock()
+	b.joinPending = true
+	b.mu.Unlock()
+	b.joinIfInvisible(c)
+}
+
+// joinIfInvisible joins the channel if a join is waiting and the server has
+// confirmed user mode +i.
+func (b *Bot) joinIfInvisible(c *irc.Client) {
+	if !c.Invisible() {
+		return
+	}
+	b.mu.Lock()
+	pending := b.joinPending
+	b.joinPending = false
+	b.mu.Unlock()
+	if pending {
+		b.join()
+	}
 }
 
 func (b *Bot) join() {
@@ -349,9 +374,19 @@ func (b *Bot) scheduleRejoin() {
 		b.rejoinTimer = nil
 		joined := b.joined
 		b.mu.Unlock()
-		if !joined && b.client.Registered() {
-			b.join()
+		if joined || !b.client.Registered() {
+			return
 		}
+		if b.client.Invisible() {
+			b.join()
+			return
+		}
+		// +i was removed and the client is setting it again; join when the
+		// server confirms it.
+		b.mu.Lock()
+		b.joinPending = true
+		b.mu.Unlock()
+		b.joinIfInvisible(b.client)
 	})
 }
 

@@ -41,7 +41,10 @@ in layers:
    - It ignores private messages: answering them could link the nick to the
      channel persona.
    - It never replies to notices.
-   - It sets user mode `+i` and sends an empty QUIT message.
+   - It sets user mode `+i` (invisible), so wildcard searches such as
+     `/whois *.fi` or `/who *` don't list it. It joins the channel only after
+     the server confirms `+i`, and sets it again if it is ever removed.
+   - It sends an empty QUIT message.
    - It uses a generic username and real name by default.
    - It stays on one channel only.
 

@@ -106,6 +106,28 @@ func (c *Conn) Welcome(nick string) {
 	c.Send(":irc.test 001 " + nick + " :Welcome to the Internet Relay Network " + nick + "!~tbuser@dsl-10-1-2-3.example-isp.test")
 }
 
+// ConfirmInvisible reads the client's request for user mode +i and its
+// user mode query, and answers that +i is set.
+func (c *Conn) ConfirmInvisible(nick string) {
+	c.t.Helper()
+	c.ExpectExact("MODE " + nick + " +i")
+	c.ExpectExact("MODE " + nick)
+	c.Send(":irc.test 221 " + nick + " +i")
+}
+
+// ExpectExact reads the next line and fails unless it equals want.
+func (c *Conn) ExpectExact(want string) {
+	c.t.Helper()
+	_ = c.Raw.SetReadDeadline(time.Now().Add(Timeout))
+	line, err := c.r.ReadString('\n')
+	if err != nil {
+		c.t.Fatalf("waiting for %q: %v", want, err)
+	}
+	if got := strings.TrimRight(line, "\r\n"); got != want {
+		c.t.Fatalf("got line %q, want %q", got, want)
+	}
+}
+
 // WaitFor polls cond until it is true or the timeout expires.
 func WaitFor(t testing.TB, cond func() bool) {
 	t.Helper()

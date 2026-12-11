@@ -104,6 +104,7 @@ type Client struct {
 	server     string
 	isupport   map[string]string
 	nickTry    int
+	umodes     map[byte]bool // our user modes as the server reports them
 
 	lastRead    atomic.Int64 // unix nanos of the last received line
 	pingPending atomic.Bool
@@ -260,6 +261,7 @@ func (c *Client) session(ctx context.Context, quitMessage string) (registered bo
 	c.registered = false
 	c.server = ""
 	c.isupport = make(map[string]string)
+	c.umodes = make(map[byte]bool)
 	c.mu.Unlock()
 	c.lastRead.Store(time.Now().UnixNano())
 	c.pingPending.Store(false)
@@ -290,6 +292,7 @@ func (c *Client) session(ctx context.Context, quitMessage string) (registered bo
 	c.conn = nil
 	c.sendq = nil
 	c.registered = false
+	c.umodes = make(map[byte]bool)
 	c.mu.Unlock()
 
 	if c.handler != nil {
@@ -359,6 +362,28 @@ func (c *Client) handleInternal(m *Message) error {
 		c.server = m.Prefix
 		c.mu.Unlock()
 		c.log.Info("registered", "server", m.Prefix)
+		return c.requestInvisible()
+	case "221": // RPL_UMODEIS: <nick> <modes>
+		c.mu.Lock()
+		c.umodes = make(map[byte]bool)
+		c.mu.Unlock()
+		c.applyUserModes(m.Param(1))
+		if !c.Invisible() {
+			c.log.Error("server reports user mode without +i; the bot is visible to wildcard WHOIS and WHO",
+				"modes", m.Param(1))
+		}
+	case "MODE":
+		if !c.IsMe(m.Param(0)) {
+			break
+		}
+		was := c.Invisible()
+		c.applyUserModes(m.Param(1))
+		if was && !c.Invisible() {
+			c.log.Warn("user mode +i was removed, setting it again")
+			// If this can't be queued, the session ends; the reconnect
+			// registers with +i again.
+			return c.Send(NewMessage("MODE", c.Nick(), "+i"))
+		}
 	case "005": // RPL_ISUPPORT
 		// Params: <nick> <token>... :are supported by this server
 		if len(m.Params) < 3 {
@@ -389,6 +414,48 @@ func (c *Client) handleInternal(m *Message) error {
 		c.log.Warn("server closed connection", "reason", m.Trailing())
 	}
 	return nil
+}
+
+// requestInvisible asks for user mode +i and then queries the user modes.
+// The server handles commands in order, so the RPL_UMODEIS reply shows
+// whether +i took effect, even when USER already set it and the MODE
+// change produced no echo.
+func (c *Client) requestInvisible() error {
+	nick := c.Nick()
+	if err := c.Send(NewMessage("MODE", nick, "+i")); err != nil {
+		return err
+	}
+	return c.Send(NewMessage("MODE", nick))
+}
+
+// applyUserModes applies a mode string such as "+i", "+iw" or "-w+i".
+func (c *Client) applyUserModes(modes string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	add := true
+	for i := 0; i < len(modes); i++ {
+		switch ch := modes[i]; ch {
+		case '+':
+			add = true
+		case '-':
+			add = false
+		default:
+			if add {
+				c.umodes[ch] = true
+			} else {
+				delete(c.umodes, ch)
+			}
+		}
+	}
+}
+
+// Invisible reports whether the server has confirmed user mode +i on the
+// current connection. Invisible users are hidden from wildcard WHOIS and
+// WHO for anyone who doesn't share a channel with them.
+func (c *Client) Invisible() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.umodes['i']
 }
 
 // nextNick returns the next nick to try during registration: configured

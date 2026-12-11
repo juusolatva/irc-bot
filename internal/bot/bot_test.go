@@ -90,7 +90,7 @@ func connect(t *testing.T, srv *irctest.Server, b *Bot, rec *eventRecorder) *irc
 	conn := srv.Accept()
 	conn.Expect("USER")
 	conn.Welcome("kahvibot")
-	conn.Expect("MODE kahvibot +i")
+	conn.ConfirmInvisible("kahvibot")
 	if got := conn.Expect("JOIN"); got != "JOIN !ABCDEkahvi avain" {
 		t.Fatalf("join line = %q", got)
 	}
@@ -270,6 +270,58 @@ func TestKickRejoin(t *testing.T) {
 	conn.Expect("JOIN !ABCDEkahvi avain")
 }
 
+func TestJoinWaitsForInvisible(t *testing.T) {
+	srv := irctest.NewServer(t)
+	startBot(t, testConfig(srv.Port()))
+	conn := srv.Accept()
+	conn.Expect("USER")
+	conn.Welcome("kahvibot")
+	conn.ExpectExact("MODE kahvibot +i")
+	conn.ExpectExact("MODE kahvibot")
+	conn.ExpectNothing(200 * time.Millisecond)
+
+	// The server confirms by echoing the change.
+	conn.Send(":kahvibot MODE kahvibot :+i")
+	conn.Expect("JOIN !ABCDEkahvi avain")
+}
+
+func TestNoJoinWithoutInvisible(t *testing.T) {
+	srv := irctest.NewServer(t)
+	startBot(t, testConfig(srv.Port()))
+	conn := srv.Accept()
+	conn.Expect("USER")
+	conn.Welcome("kahvibot")
+	conn.ExpectExact("MODE kahvibot +i")
+	conn.ExpectExact("MODE kahvibot")
+
+	// The server ignored +i: no echo, and the query shows only +w. Another
+	// user's mode change must not count either.
+	conn.Send(
+		":irc.test MODE Pekka :+i",
+		":irc.test 221 kahvibot +w",
+	)
+	conn.ExpectNothing(300 * time.Millisecond)
+}
+
+func TestRejoinWaitsForInvisible(t *testing.T) {
+	b, conn, rec := setup(t, nil)
+
+	// An operator removes +i; the client sets it again.
+	conn.Send(":oper!o@h MODE kahvibot :-i")
+	conn.ExpectExact("MODE kahvibot +i")
+	conn.Send(":Pekka!p@h KICK !ABCDEkahvi kahvibot :pois")
+	rec.waitKind(t, EventLeft, 1)
+
+	// The rejoin delay passes, but +i is not confirmed yet.
+	conn.ExpectNothing(300 * time.Millisecond)
+	if b.Status().Joined {
+		t.Error("marked joined after kick")
+	}
+
+	conn.Send(":kahvibot MODE kahvibot :+i")
+	conn.Expect("JOIN !ABCDEkahvi avain")
+}
+
 func TestCannotJoinRetries(t *testing.T) {
 	srv := irctest.NewServer(t)
 	cfg := testConfig(srv.Port())
@@ -277,6 +329,7 @@ func TestCannotJoinRetries(t *testing.T) {
 	conn := srv.Accept()
 	conn.Expect("USER")
 	conn.Welcome("kahvibot")
+	conn.ConfirmInvisible("kahvibot")
 	conn.Expect("JOIN !ABCDEkahvi")
 	conn.Send(":irc.test 474 kahvibot !ABCDEkahvi :Cannot join channel (+b)")
 	conn.Expect("JOIN !ABCDEkahvi")
