@@ -4,6 +4,7 @@
 package bot
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -25,6 +26,9 @@ const (
 	// prefixReserve is room left in each line for the "nick!user@host"
 	// prefix the server adds when relaying our message to others.
 	prefixReserve = 100
+	// channelIDLen is the length of the ID IRCnet puts after the "!" of a
+	// "!" channel: "!kahvi" is really "!ABCDEkahvi".
+	channelIDLen = 5
 )
 
 // Bot is the IRC bot. Create it with New and start it with Run.
@@ -46,6 +50,10 @@ type Bot struct {
 	ctx         context.Context
 	joined      bool
 	joinPending bool // join once the server confirms user mode +i
+	// fullChannel is the channel's name as the server reports it in our own
+	// JOIN ("" until then). For "!" channels it includes the ID, which the
+	// configured "!name" or "!!name" lacks.
+	fullChannel string
 	anonymous   bool
 	members     map[string]string // folded nick -> nick
 	rejoinTimer *time.Timer
@@ -199,7 +207,7 @@ func (b *Bot) Say(text string) (string, error) {
 		b.log.Info("reply modified by privacy filter", "reason", res.Reason)
 	}
 
-	channel := b.cfg.Channel.Name
+	channel := b.channelName()
 	maxBytes := irc.MaxLineBytes - 2 - len("PRIVMSG "+channel+" :") - prefixReserve
 	chunks := irc.SplitText(res.Text, maxBytes)
 	if len(chunks) > b.cfg.Bot.MaxLines {
@@ -250,7 +258,7 @@ func (b *Bot) Status() Status {
 		Connected:     b.client.Registered(),
 		Nick:          b.client.Nick(),
 		Server:        b.client.ServerName(),
-		Channel:       b.cfg.Channel.Name,
+		Channel:       cmp.Or(b.fullChannel, b.cfg.Channel.Name),
 		Joined:        b.joined,
 		Anonymous:     b.anonymous,
 		Members:       len(b.members),
@@ -308,6 +316,11 @@ func (b *Bot) HandleMessage(c *irc.Client, m *irc.Message) {
 		if b.isOurChannel(m.Param(1)) {
 			b.log.Warn("cannot join channel", "code", m.Command, "reason", m.Trailing(),
 				"retry_in", b.cfg.Channel.RejoinDelay)
+			if m.Command == "403" { // no such channel: the "!" channel ID is gone
+				b.mu.Lock()
+				b.fullChannel = ""
+				b.mu.Unlock()
+			}
 			b.scheduleRejoin()
 		}
 	case "PRIVMSG":
@@ -352,12 +365,15 @@ func (b *Bot) joinIfInvisible(c *irc.Client) {
 	}
 }
 
+// join joins the channel by its full name if it is known: rejoining a "!"
+// channel configured as "!!name" must not create another one.
 func (b *Bot) join() {
-	params := []string{b.cfg.Channel.Name}
+	name := b.channelName()
+	params := []string{name}
 	if b.cfg.Channel.Key != "" {
 		params = append(params, b.cfg.Channel.Key)
 	}
-	b.log.Info("joining channel", "channel", b.cfg.Channel.Name)
+	b.log.Info("joining channel", "channel", name)
 	if err := b.client.Send(irc.NewMessage("JOIN", params...)); err != nil {
 		b.log.Warn("join failed", "err", err)
 	}
@@ -390,8 +406,37 @@ func (b *Bot) scheduleRejoin() {
 	})
 }
 
+// channelName is the channel's name to use on the wire.
+func (b *Bot) channelName() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return cmp.Or(b.fullChannel, b.cfg.Channel.Name)
+}
+
+// isOurChannel reports whether name is the bot's channel: the full name
+// once known, else anything the configured name may turn into.
 func (b *Bot) isOurChannel(name string) bool {
-	return irc.EqualFold(name, b.cfg.Channel.Name)
+	b.mu.Lock()
+	full := b.fullChannel
+	b.mu.Unlock()
+	if full != "" {
+		return irc.EqualFold(name, full)
+	}
+	return matchesConfigured(name, b.cfg.Channel.Name)
+}
+
+// matchesConfigured reports whether the server's channel name is the
+// configured one. On IRCnet, "!name" joins and "!!name" creates a channel
+// the server calls "!" + 5-character ID + "name".
+func matchesConfigured(name, configured string) bool {
+	if irc.EqualFold(name, configured) {
+		return true
+	}
+	if !strings.HasPrefix(configured, "!") || !strings.HasPrefix(name, "!") || len(name) <= 1+channelIDLen {
+		return false
+	}
+	short := strings.TrimPrefix(configured[1:], "!")
+	return irc.EqualFold(name[1+channelIDLen:], short)
 }
 
 func (b *Bot) markJoined() {
@@ -400,7 +445,7 @@ func (b *Bot) markJoined() {
 	b.joined = true
 	b.mu.Unlock()
 	if !was {
-		b.log.Info("joined channel", "channel", b.cfg.Channel.Name)
+		b.log.Info("joined channel", "channel", b.channelName())
 		b.emit(EventJoined, "")
 	}
 }
@@ -410,6 +455,12 @@ func (b *Bot) onJoin(c *irc.Client, src irc.Source, channel string) {
 		return
 	}
 	if c.IsMe(src.Nick) {
+		b.mu.Lock()
+		if b.fullChannel != channel && !irc.EqualFold(channel, b.cfg.Channel.Name) {
+			b.log.Info("channel's full name", "configured", b.cfg.Channel.Name, "full", channel)
+		}
+		b.fullChannel = channel
+		b.mu.Unlock()
 		// Our own JOIN shows how others see us on non-anonymous channels.
 		b.scrubber.SetIdentity("join-host", nonDefault(src.User, config.Default().Identity.Username), src.Host)
 		b.mu.Lock()

@@ -30,8 +30,14 @@ username = "irc"
 realname = "-"
 
 [channel]
-# The one channel the bot joins. On IRCnet, "!" channels have a 5-character
-# ID prefix: join an existing one as "!name", create one with "!!name".
+# The one channel the bot joins. On IRCnet, "!" channels get a 5-character
+# ID after the "!": "!kahvi" is really something like "!ABCDEkahvi". Use the
+# full name, "!name" to join an existing one, or "!!name" to create one. The
+# bot learns the full name when it joins and uses it for rejoins, so "!!name"
+# doesn't create another channel after a kick or reconnect. A restart forgets
+# it, though: once the channel exists, change "!!name" to "!name".
+# Anonymous mode (+a) needs a "!" channel. Only its creator can set it, and
+# it can't be unset (RFC 2811 4.2.1): test on a throwaway channel.
 name = "#changeme"
 # Channel key (+k), if any. Prefer the environment variable IRCBOT_CHANNEL_KEY.
 key = ""

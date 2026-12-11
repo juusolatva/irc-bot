@@ -367,3 +367,119 @@ func TestIncomingTextHasNoNicks(t *testing.T) {
 		t.Errorf("texts = %q, %q", msgs[0].Text, msgs[1].Text)
 	}
 }
+
+func TestMatchesConfiguredChannel(t *testing.T) {
+	tests := []struct {
+		name, configured string
+		want             bool
+	}{
+		{"!ABCDEkahvi", "!ABCDEkahvi", true},
+		{"!abcdekahvi", "!ABCDEkahvi", true},
+		{"!ABCDEkahvi", "!kahvi", true},
+		{"!XYZ12KAHVI", "!!kahvi", true},
+		{"#kahvi", "#kahvi", true},
+		{"!ABCDEkahvila", "!kahvi", false},
+		{"!ABCDkahvi", "!kahvi", false},
+		{"!kahvi", "!!kahvi", false},
+		{"#ABCDEkahvi", "#kahvi", false},
+		{"!ABCDEkahvi", "#kahvi", false},
+		{"!ABCDE", "!kahvi", false},
+	}
+	for _, tt := range tests {
+		if got := matchesConfigured(tt.name, tt.configured); got != tt.want {
+			t.Errorf("matchesConfigured(%q, %q) = %v, want %v", tt.name, tt.configured, got, tt.want)
+		}
+	}
+}
+
+// joinAs completes registration and answers the bot's JOIN with the
+// channel's full name.
+func joinAs(t *testing.T, conn *irctest.Conn, rec *eventRecorder, wantJoin, full string, joins int) {
+	t.Helper()
+	if got := conn.Expect("JOIN"); got != wantJoin {
+		t.Fatalf("join line = %q, want %q", got, wantJoin)
+	}
+	conn.Send(
+		":kahvibot!~tbuser@dsl-10-1-2-3.example-isp.test JOIN "+full,
+		":irc.test 353 kahvibot = "+full+" :kahvibot @Pekka",
+		":irc.test 366 kahvibot "+full+" :End of NAMES list",
+	)
+	rec.waitKind(t, EventJoined, joins)
+}
+
+func TestShortChannelName(t *testing.T) {
+	srv := irctest.NewServer(t)
+	cfg := testConfig(srv.Port())
+	cfg.Channel.Name = "!kahvi"
+	b, rec := startBot(t, cfg)
+	conn := srv.Accept()
+	conn.Expect("USER")
+	conn.Welcome("kahvibot")
+	conn.ConfirmInvisible("kahvibot")
+	joinAs(t, conn, rec, "JOIN !kahvi avain", "!ABCDEkahvi", 1)
+
+	irctest.WaitFor(t, func() bool { return len(b.MemberNicks()) == 1 })
+	if st := b.Status(); st.Channel != "!ABCDEkahvi" {
+		t.Errorf("status channel = %q", st.Channel)
+	}
+	conn.Send(":anonymous!anonymous@anonymous. PRIVMSG !ABCDEkahvi :moi")
+	if msgs := rec.waitKind(t, EventMessage, 1); msgs[0].Text != "moi" {
+		t.Errorf("message = %q", msgs[0].Text)
+	}
+	if _, err := b.Say("no moi"); err != nil {
+		t.Fatal(err)
+	}
+	conn.Expect("PRIVMSG !ABCDEkahvi :no moi")
+
+	// Rejoining after a kick uses the full name.
+	conn.Send(":Pekka!p@h KICK !ABCDEkahvi kahvibot :pois")
+	conn.Expect("JOIN !ABCDEkahvi avain")
+}
+
+func TestCreatedChannelIsNotCreatedAgain(t *testing.T) {
+	srv := irctest.NewServer(t)
+	cfg := testConfig(srv.Port())
+	cfg.Channel.Name = "!!kahvi"
+	cfg.Channel.Key = ""
+	_, rec := startBot(t, cfg)
+	conn := srv.Accept()
+	conn.Expect("USER")
+	conn.Welcome("kahvibot")
+	conn.ConfirmInvisible("kahvibot")
+	joinAs(t, conn, rec, "JOIN !!kahvi", "!XYZ12kahvi", 1)
+
+	// After a reconnect, rejoin the channel that was created, not a new one.
+	conn.Raw.Close()
+	conn = srv.Accept()
+	conn.Expect("USER")
+	conn.Welcome("kahvibot")
+	conn.ConfirmInvisible("kahvibot")
+	if got := conn.Expect("JOIN"); got != "JOIN !XYZ12kahvi" {
+		t.Fatalf("rejoin line = %q", got)
+	}
+
+	// The channel is gone: fall back to the configured name.
+	conn.Send(":irc.test 403 kahvibot !XYZ12kahvi :No such channel")
+	joinAs(t, conn, rec, "JOIN !!kahvi", "!QRS34kahvi", 2)
+}
+
+func TestOtherBangChannelIsNotOurs(t *testing.T) {
+	srv := irctest.NewServer(t)
+	cfg := testConfig(srv.Port())
+	cfg.Channel.Name = "!kahvi"
+	_, rec := startBot(t, cfg)
+	conn := srv.Accept()
+	conn.Expect("USER")
+	conn.Welcome("kahvibot")
+	conn.ConfirmInvisible("kahvibot")
+	joinAs(t, conn, rec, "JOIN !kahvi avain", "!ABCDEkahvi", 1)
+
+	// Once the full name is known, a channel with the same short name but
+	// another ID is not ours.
+	conn.Send(":anonymous!anonymous@anonymous. PRIVMSG !VWXYZkahvi :väärä kanava")
+	conn.Send(":anonymous!anonymous@anonymous. PRIVMSG !ABCDEkahvi :oikea kanava")
+	msgs := rec.waitKind(t, EventMessage, 1)
+	if len(msgs) != 1 || msgs[0].Text != "oikea kanava" {
+		t.Errorf("messages = %+v", msgs)
+	}
+}
