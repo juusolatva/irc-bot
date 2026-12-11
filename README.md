@@ -51,7 +51,7 @@ unguessable, and don't run `identd` on the host.
 
 ## Build and test
 
-Requires Go 1.26+ (developed on 1.27). Linux is the supported platform.
+Requires Go 1.27.5 or newer (see go.mod). Linux is the supported platform.
 
 ```sh
 make build        # bin/ircbot and bin/ircbotctl
