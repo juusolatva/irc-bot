@@ -71,6 +71,68 @@ func TestPersonaFile(t *testing.T) {
 	}
 }
 
+func TestInlinePersonaAndInstructions(t *testing.T) {
+	cfg, _, err := Load(writeConfig(t, withChat+`persona = """
+  Olet merirosvo.
+"""
+instructions = " Älä kysele jatkuvasti. "
+`, 0o600))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Chat.Persona != "Olet merirosvo." || cfg.Chat.Instructions != "Älä kysele jatkuvasti." {
+		t.Errorf("persona = %q, instructions = %q", cfg.Chat.Persona, cfg.Chat.Instructions)
+	}
+
+	path := writeConfig(t, withChat+"persona = \"Olet merirosvo.\"\npersona_file = \"persona.txt\"\n", 0o600)
+	os.WriteFile(filepath.Join(filepath.Dir(path), "persona.txt"), []byte("Olet kokki."), 0o600)
+	if _, _, err := Load(path); err == nil || !strings.Contains(err.Error(), "not both") {
+		t.Errorf("persona and persona_file both set: err = %v", err)
+	}
+}
+
+// The nick must not reach the model through the persona or instructions.
+// Nicks too short to tell from ordinary words are not checked.
+func TestPromptTextWithoutNick(t *testing.T) {
+	blocked := map[string]func(*Config){
+		"nick in persona":          func(c *Config) { c.Chat.Persona = "Nimesi on TestBot." },
+		"nick in instructions":     func(c *Config) { c.Chat.Instructions = "Jos joku sanoo testbot, vastaa." },
+		"inflected nick":           func(c *Config) { c.Chat.Persona = "Olet testbotin kaveri." },
+		"alt nick in instructions": func(c *Config) { c.Identity.AltNicks = []string{"merikarhu"}; c.Chat.Instructions = "Olet Merikarhu." },
+		"persona too large":        func(c *Config) { c.Chat.Persona = strings.Repeat("a", maxPromptTextBytes+1) },
+	}
+	allowed := map[string]func(*Config){
+		"unrelated text":    func(c *Config) { c.Chat.Persona = "Olet merirosvo."; c.Chat.Instructions = "Älä kysele." },
+		"short nick":        func(c *Config) { c.Identity.AltNicks = []string{"ol"}; c.Chat.Persona = "Olet merirosvo." },
+		"part of the nick":  func(c *Config) { c.Chat.Persona = "Testaat mielelläsi uusia juttuja." },
+		"no text, any nick": func(c *Config) {},
+	}
+	for name, mutate := range blocked {
+		t.Run(name, func(t *testing.T) {
+			cfg, _, err := Load(writeConfig(t, withChat, 0o600))
+			if err != nil {
+				t.Fatal(err)
+			}
+			mutate(cfg)
+			if err := cfg.Validate(); err == nil {
+				t.Error("Validate() succeeded, want error")
+			}
+		})
+	}
+	for name, mutate := range allowed {
+		t.Run(name, func(t *testing.T) {
+			cfg, _, err := Load(writeConfig(t, withChat, 0o600))
+			if err != nil {
+				t.Fatal(err)
+			}
+			mutate(cfg)
+			if err := cfg.Validate(); err != nil {
+				t.Errorf("Validate() = %v", err)
+			}
+		})
+	}
+}
+
 func TestChatValidate(t *testing.T) {
 	tests := map[string]func(*Config){
 		"enabled without backend": func(c *Config) { c.LLM.Backends = nil },

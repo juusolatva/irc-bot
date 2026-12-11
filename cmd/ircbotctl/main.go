@@ -23,6 +23,7 @@ Commands:
   listen-only on|off     stop or start actually sending messages
   chat on|off            turn the chatbot's replies on or off
   reload                 re-read [chat], [llm] and the persona file from the config
+  prompt                 show the system prompt the model currently gets
 `
 
 func main() {
@@ -102,6 +103,8 @@ func buildRequest(args []string) (control.Request, error) {
 		return control.Request{Cmd: "chat", Value: &on}, nil
 	case "reload":
 		return control.Request{Cmd: "reload"}, nil
+	case "prompt":
+		return control.Request{Cmd: "prompt"}, nil
 	}
 	return control.Request{}, fmt.Errorf("unknown command %q", args[0])
 }
@@ -141,6 +144,12 @@ func printResult(cmd string, raw json.RawMessage) error {
 		fmt.Println("chat:", onOff(r.Chat))
 	case "reload":
 		fmt.Println("reloaded (see the bot's log for details)")
+	case "prompt":
+		var r struct{ Prompt string }
+		if err := json.Unmarshal(raw, &r); err != nil {
+			return err
+		}
+		fmt.Println(r.Prompt)
 	}
 	return nil
 }

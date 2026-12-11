@@ -91,6 +91,8 @@ func (a *app) Status() control.Status {
 	return control.Status{Bot: a.bot.Status(), Chat: &cs}
 }
 
+func (a *app) SystemPrompt() string { return a.chat.SystemPrompt() }
+
 func (a *app) Say(text string) (string, error) { return a.bot.Say(text) }
 
 func (a *app) SetListenOnly(on bool) { a.bot.SetListenOnly(on) }
@@ -110,7 +112,7 @@ func (a *app) SetChatEnabled(on bool) error {
 }
 
 // Reload re-reads the config file and applies the [chat] and [llm]
-// sections (including the persona file). Other sections need a restart,
+// sections (including the persona and instructions). Other sections need a restart,
 // which would also mean reconnecting to IRC.
 func (a *app) Reload() error {
 	cfg, warnings, err := config.Load(a.path)

@@ -42,7 +42,8 @@ These are enforced in code and covered by tests. Keep them that way.
      other members' nicks from incoming text (`privacy.Scrubber.Redact`)
      before handlers see it.
    - The prompt (`internal/chat/prompt.go`) never contains the nick, server,
-     channel members or connection details.
+     channel members or connection details. Config validation rejects a
+     `chat.persona` or `chat.instructions` that contains the nick.
 2. **Everything sent to the channel goes through `bot.Say`.** It runs
    `privacy.Scrubber.Clean`, which normalises the text to one line and drops
    messages containing identity terms or IP addresses. Never call

@@ -176,14 +176,24 @@ backend's `reasoning_effort` then sets how hard the model thinks, and
 (`<think>` blocks, separate reasoning fields) never reaches the channel. Model output is cleaned into one plain line and then passes the
 privacy filter like everything else.
 
-The built-in persona is a casual Finnish IRC regular. Set `chat.persona_file`
-to replace it; the anonymity rules are always appended.
+The built-in persona is a casual Finnish IRC regular. To shape it:
+
+- `chat.instructions` adds lines after the persona, built-in or custom.
+  Use it to tone down a trait without rewriting everything, e.g.
+  `"Älä kysele jatkuvasti. Kommentoi vain, jos sinulla on oikeasti
+  sanottavaa."`
+- `chat.persona` (inline) or `chat.persona_file` replaces the persona.
+
+The anonymity and formatting rules are always added after both. Neither may
+contain the bot's nick. `ircbotctl prompt` shows the full system prompt the
+model currently gets.
 
 Tuning without reconnecting to IRC:
 
 ```sh
 $EDITOR config.toml
 ircbotctl reload          # or: kill -HUP <pid>; applies [chat], [llm] and the persona
+ircbotctl prompt          # the system prompt after the reload
 ircbotctl chat off        # stop replying, keep listening
 ircbotctl status          # includes reply counts, model latency and last error
 ```

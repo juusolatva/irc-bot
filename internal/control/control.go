@@ -11,6 +11,7 @@
 //	{"cmd":"listen_only","value":false}
 //	{"cmd":"chat","value":true}
 //	{"cmd":"reload"}
+//	{"cmd":"prompt"}
 //
 // Responses are {"ok":true,"result":...} or {"ok":false,"error":"..."}.
 package control
@@ -42,6 +43,9 @@ type Controller interface {
 	// Reload re-reads the configuration file and applies the settings that
 	// can change without reconnecting.
 	Reload() error
+	// SystemPrompt returns the system prompt the chatbot currently sends to
+	// the model.
+	SystemPrompt() string
 }
 
 // Status is the combined state returned by the status command.
@@ -205,6 +209,8 @@ func (s *Server) handle(req Request) Response {
 			return Response{Error: err.Error()}
 		}
 		return result(map[string]bool{"reloaded": true})
+	case "prompt":
+		return result(map[string]string{"prompt": s.ctl.SystemPrompt()})
 	case "":
 		return Response{Error: "missing cmd"}
 	default:

@@ -52,6 +52,8 @@ func (f *fakeBot) Reload() error {
 	return nil
 }
 
+func (f *fakeBot) SystemPrompt() string { return "Olet merirosvo." }
+
 func (f *fakeBot) Say(text string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -157,6 +159,11 @@ func TestCommands(t *testing.T) {
 	resp, _ = Call(path, Request{Cmd: "reload"})
 	if !resp.OK || fb.reloads != 1 {
 		t.Errorf("reload = %+v", resp)
+	}
+
+	resp, _ = Call(path, Request{Cmd: "prompt"})
+	if !resp.OK || string(resp.Result) != `{"prompt":"Olet merirosvo."}` {
+		t.Errorf("prompt = %+v", resp)
 	}
 
 	for _, req := range []Request{{Cmd: "nope"}, {}, {Cmd: "say"}, {Cmd: "listen_only"}, {Cmd: "chat"}} {

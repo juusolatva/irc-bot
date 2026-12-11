@@ -246,7 +246,7 @@ func TestPrompts(t *testing.T) {
 		{Text: "keittää kahvia", Action: true},
 		{Text: "heippa", Own: true},
 	}
-	msgs := ReplyMessages("", []string{"kahvi"}, lines, TriggerWakeWord)
+	msgs := ReplyMessages(Prompt{WakeWords: []string{"kahvi"}}, lines, TriggerWakeWord)
 	if len(msgs) != 2 || msgs[0].Role != "system" || msgs[1].Role != "user" {
 		t.Fatalf("messages = %+v", msgs)
 	}
@@ -262,12 +262,38 @@ func TestPrompts(t *testing.T) {
 		}
 	}
 
-	custom := SystemPrompt("Olet merirosvo.", nil)
+	custom := SystemPrompt(Prompt{Persona: "Olet merirosvo."})
 	if !strings.HasPrefix(custom, "Olet merirosvo.") || !strings.Contains(custom, "Säännöt:") {
 		t.Errorf("custom persona prompt = %q", custom)
 	}
 	if strings.Contains(custom, "puhutellaan") {
 		t.Error("wake word sentence without wake words")
+	}
+	if strings.Contains(custom, DefaultPersona) {
+		t.Error("custom persona prompt still has the built-in persona")
+	}
+}
+
+func TestPromptInstructions(t *testing.T) {
+	const inst = "Älä kysele jatkuvasti."
+	for _, persona := range []string{"", "Olet merirosvo."} {
+		sys := SystemPrompt(Prompt{Persona: persona, Instructions: "  " + inst + "\n"})
+		want := persona
+		if want == "" {
+			want = DefaultPersona
+		}
+		// Persona first, then the instructions, then the fixed rules, which
+		// must stay in the prompt and come last.
+		p, i, r := strings.Index(sys, want), strings.Index(sys, inst), strings.Index(sys, "Säännöt:")
+		if p != 0 || i <= p || r <= i {
+			t.Errorf("persona %q: order persona=%d instructions=%d rules=%d:\n%s", persona, p, i, r, sys)
+		}
+		if !strings.Contains(sys, want+"\n\n"+inst+"\n\n") {
+			t.Errorf("instructions not trimmed into their own paragraph:\n%s", sys)
+		}
+	}
+	if sys := SystemPrompt(Prompt{Instructions: " \n"}); strings.Contains(sys, DefaultPersona+"\n\n\n") {
+		t.Errorf("blank instructions left an empty paragraph:\n%s", sys)
 	}
 }
 

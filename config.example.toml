@@ -173,6 +173,20 @@ allowed_scripts = ["Latin"]
 # triggers only). Makes the bot quieter and more selective; costs an extra call.
 judge = false
 
-# Replace the built-in persona with your own text (relative to this file).
-# The anonymity and formatting rules are always added after it.
+# The system prompt is: persona, instructions, then the built-in anonymity and
+# formatting rules, which are always added. `ircbotctl prompt` shows the
+# result. Neither the persona nor the instructions may contain the bot's nick.
+#
+# Extra instructions added after the persona (built-in or custom). Handy for
+# toning down a trait the model overplays without rewriting the persona.
+# instructions = """
+# Älä kysele jatkuvasti äläkä kehu muiden viestejä.
+# Kommentoi vain, jos sinulla on oikeasti jotain sanottavaa.
+# """
+#
+# Replace the built-in persona: inline with `persona`, or from a file
+# (relative to this file) with `persona_file`. Not both.
+# persona = """
+# Olet yksi tavallinen keskustelija suomenkielisellä IRC-kanavalla.
+# """
 # persona_file = "persona.txt"

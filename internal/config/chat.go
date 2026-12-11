@@ -14,8 +14,9 @@ import (
 // EnvLLMAPIKey is used as the API key for backends that don't set one.
 const EnvLLMAPIKey = "IRCBOT_LLM_API_KEY"
 
-// maxPersonaBytes limits the persona file size; it goes into every prompt.
-const maxPersonaBytes = 16 * 1024
+// maxPromptTextBytes limits the persona and the instructions; they go into
+// every prompt.
+const maxPromptTextBytes = 16 * 1024
 
 type LLM struct {
 	// Timeout covers one request, including loading the model on first use.
@@ -88,11 +89,16 @@ type Chat struct {
 	// question triggers. Costs an extra model call.
 	Judge bool `toml:"judge"`
 
-	// PersonaFile replaces the built-in persona. Relative paths are relative
-	// to the config file. The anonymity rules are always added.
+	// Persona replaces the built-in persona ("" = built-in). It can be
+	// written inline or read from PersonaFile, not both. The anonymity rules
+	// are always added.
+	Persona string `toml:"persona"`
+	// PersonaFile is read into Persona. Relative paths are relative to the
+	// config file.
 	PersonaFile string `toml:"persona_file"`
-	// Persona is the text loaded from PersonaFile ("" = built-in).
-	Persona string `toml:"-"`
+	// Instructions are added after the persona, built-in or custom, e.g. to
+	// tone down a trait without rewriting the whole persona.
+	Instructions string `toml:"instructions"`
 }
 
 func defaultLLM() LLM {
@@ -147,8 +153,13 @@ func (c *Config) loadChat(configPath string) error {
 		}
 	}
 
+	c.Chat.Persona = strings.TrimSpace(c.Chat.Persona)
+	c.Chat.Instructions = strings.TrimSpace(c.Chat.Instructions)
 	if c.Chat.PersonaFile == "" {
 		return nil
+	}
+	if c.Chat.Persona != "" {
+		return errors.New("set either chat.persona or chat.persona_file, not both")
 	}
 	path := c.Chat.PersonaFile
 	if !filepath.IsAbs(path) {
@@ -158,8 +169,8 @@ func (c *Config) loadChat(configPath string) error {
 	if err != nil {
 		return fmt.Errorf("chat.persona_file: %w", err)
 	}
-	if len(data) > maxPersonaBytes {
-		return fmt.Errorf("chat.persona_file is larger than %d bytes", maxPersonaBytes)
+	if len(data) > maxPromptTextBytes {
+		return fmt.Errorf("chat.persona_file is larger than %d bytes", maxPromptTextBytes)
 	}
 	c.Chat.Persona = strings.TrimSpace(string(data))
 	if c.Chat.Persona == "" {
@@ -247,4 +258,21 @@ func (c *Config) validateChat(add func(string, ...any)) {
 	if ch.MaxReplyChars < 20 {
 		add("chat.max_reply_chars must be at least 20")
 	}
+	for name, text := range map[string]string{"persona": ch.Persona, "instructions": ch.Instructions} {
+		if len(text) > maxPromptTextBytes {
+			add("chat.%s is larger than %d bytes", name, maxPromptTextBytes)
+		}
+		// The prompt must never tell the model its own nick.
+		lower := strings.ToLower(text)
+		for _, n := range nicks {
+			n = strings.ToLower(n)
+			if len([]rune(n)) >= minPromptNickLen && strings.Contains(lower, n) {
+				add("chat.%s contains the nick %q; the model must not know it", name, n)
+			}
+		}
+	}
 }
+
+// minPromptNickLen is the shortest nick the persona and instructions are
+// checked for; shorter ones would match ordinary words.
+const minPromptNickLen = 3

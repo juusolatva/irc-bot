@@ -4,10 +4,11 @@ import (
 	"fmt"
 	"strings"
 
+	"ircbot/internal/config"
 	"ircbot/internal/llm"
 )
 
-// DefaultPersona is used when no persona file is configured.
+// DefaultPersona is used when no persona is configured.
 const DefaultPersona = `Olet yksi tavallinen keskustelija suomenkielisellä IRC-kanavalla. Kirjoitat niin kuin kanavalla on tapana: lyhyesti, rennosti ja puhekielisesti, yleensä yhdellä tai kahdella lauseella ja usein pienillä kirjaimilla. Olet utelias ja ystävällinen, ja sinulla on omia mielipiteitä, mutta et tyrkytä etkä luennoi.`
 
 // rules are always added to the system prompt, also with a custom persona.
@@ -24,18 +25,37 @@ const rules = `Säännöt:
 
 const transcriptHeader = `Kanavan viimeisimmät viestit vanhimmasta uusimpaan. "Joku:" on jonkun muun viesti, "Sinä:" on oma aiempi viestisi ja "*" tarkoittaa toimintoa.`
 
-// SystemPrompt builds the system message from the persona and the rules.
-func SystemPrompt(persona string, wakeWords []string) string {
-	if strings.TrimSpace(persona) == "" {
+// Prompt is the configurable part of the system prompt.
+type Prompt struct {
+	Persona      string // "" = DefaultPersona
+	Instructions string // added after the persona
+	WakeWords    []string
+}
+
+// PromptFrom takes the prompt settings from the [chat] configuration.
+func PromptFrom(c config.Chat) Prompt {
+	return Prompt{Persona: c.Persona, Instructions: c.Instructions, WakeWords: c.WakeWords}
+}
+
+// SystemPrompt builds the system message: the persona, the extra
+// instructions, the rules and the wake words. The rules come after the
+// user's text so they have the last word.
+func SystemPrompt(p Prompt) string {
+	persona := strings.TrimSpace(p.Persona)
+	if persona == "" {
 		persona = DefaultPersona
 	}
 	var b strings.Builder
-	b.WriteString(strings.TrimSpace(persona))
+	b.WriteString(persona)
+	if inst := strings.TrimSpace(p.Instructions); inst != "" {
+		b.WriteString("\n\n")
+		b.WriteString(inst)
+	}
 	b.WriteString("\n\n")
 	b.WriteString(rules)
-	if len(wakeWords) > 0 {
-		quoted := make([]string, len(wakeWords))
-		for i, w := range wakeWords {
+	if len(p.WakeWords) > 0 {
+		quoted := make([]string, len(p.WakeWords))
+		for i, w := range p.WakeWords {
 			quoted[i] = fmt.Sprintf("%q", w)
 		}
 		fmt.Fprintf(&b, "\n\nKanavalla sinua puhutellaan sanalla %s. Kun joku käyttää sitä, viesti on osoitettu sinulle.",
@@ -65,7 +85,7 @@ func Transcript(lines []Line) string {
 }
 
 // ReplyMessages builds the request for writing the bot's next message.
-func ReplyMessages(persona string, wakeWords []string, lines []Line, t Trigger) []llm.Message {
+func ReplyMessages(p Prompt, lines []Line, t Trigger) []llm.Message {
 	var task string
 	switch t {
 	case TriggerWakeWord:
@@ -76,15 +96,15 @@ func ReplyMessages(persona string, wakeWords []string, lines []Line, t Trigger) 
 		task = "Kirjoita seuraava viestisi kanavalle."
 	}
 	return []llm.Message{
-		{Role: "system", Content: SystemPrompt(persona, wakeWords)},
+		{Role: "system", Content: SystemPrompt(p)},
 		{Role: "user", Content: Transcript(lines) + "\n" + task},
 	}
 }
 
 // JudgeMessages builds the request asking whether the bot should speak.
-func JudgeMessages(persona string, wakeWords []string, lines []Line) []llm.Message {
+func JudgeMessages(p Prompt, lines []Line) []llm.Message {
 	return []llm.Message{
-		{Role: "system", Content: SystemPrompt(persona, wakeWords)},
+		{Role: "system", Content: SystemPrompt(p)},
 		{Role: "user", Content: Transcript(lines) +
 			"\nHaluaisitko kirjoittaa kanavalle jotain juuri nyt? Tavallinen keskustelija ei kommentoi kaikkea. Vastaa pelkästään KYLLÄ tai EI."},
 	}

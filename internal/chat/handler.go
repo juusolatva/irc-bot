@@ -182,6 +182,13 @@ func (h *Handler) Status() Status {
 	return st
 }
 
+// SystemPrompt returns the system prompt built from the current settings.
+func (h *Handler) SystemPrompt() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return SystemPrompt(PromptFrom(h.settings))
+}
+
 // HandleEvent implements bot.Handler. It never blocks on the model.
 func (h *Handler) HandleEvent(ctx context.Context, ev bot.Event, r bot.Responder) {
 	h.mu.Lock()
@@ -272,7 +279,7 @@ func (h *Handler) reply(parent, ctx context.Context, trigger Trigger, r bot.Resp
 	h.mu.Unlock()
 
 	if s.Judge && (trigger == TriggerRandom || trigger == TriggerQuestion) {
-		res, err := client.Complete(ctx, JudgeMessages(s.Persona, s.WakeWords, lines))
+		res, err := client.Complete(ctx, JudgeMessages(PromptFrom(s), lines))
 		if err != nil {
 			h.recordError(err)
 			return
@@ -283,7 +290,7 @@ func (h *Handler) reply(parent, ctx context.Context, trigger Trigger, r bot.Resp
 		}
 	}
 
-	res, text, err := h.generate(ctx, client, s, ReplyMessages(s.Persona, s.WakeWords, lines, trigger))
+	res, text, err := h.generate(ctx, client, s, ReplyMessages(PromptFrom(s), lines, trigger))
 	if err != nil {
 		h.recordError(err)
 		return
