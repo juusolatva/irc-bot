@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // EnvLLMAPIKey is used as the API key for backends that don't set one.
@@ -69,6 +70,11 @@ type Chat struct {
 	TypingSpeed   float64       `toml:"typing_speed"` // characters per second
 	MaxReplyChars int           `toml:"max_reply_chars"`
 
+	// AllowedScripts are the Unicode scripts (unicode.Scripts names) letters
+	// in a reply may use. A reply with other letters is garbled: the model is
+	// asked once more, then the reply is dropped.
+	AllowedScripts []string `toml:"allowed_scripts"`
+
 	// Judge asks the model whether to reply before replying to random and
 	// question triggers. Costs an extra model call.
 	Judge bool `toml:"judge"`
@@ -106,6 +112,7 @@ func defaultChat() Chat {
 		MaxDelay:          45 * time.Second,
 		TypingSpeed:       7,
 		MaxReplyChars:     300,
+		AllowedScripts:    []string{"Latin"},
 	}
 }
 
@@ -201,6 +208,14 @@ func (c *Config) validateChat(add func(string, ...any)) {
 			if n != "" && (strings.Contains(n, w) || strings.Contains(w, n)) {
 				add("chat.wake_words entry %q overlaps the nick %q and would reveal it; choose an unrelated nick or wake word", w, n)
 			}
+		}
+	}
+	if len(ch.AllowedScripts) == 0 {
+		add("chat.allowed_scripts needs at least one script, e.g. [\"Latin\"]")
+	}
+	for _, name := range ch.AllowedScripts {
+		if unicode.Scripts[name] == nil {
+			add("chat.allowed_scripts entry %q is not a Unicode script name (e.g. \"Latin\", \"Cyrillic\")", name)
 		}
 	}
 	if ch.MaxRepliesPerHour < 1 {

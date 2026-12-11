@@ -346,3 +346,32 @@ func TestHandlerWarmUp(t *testing.T) {
 		t.Fatalf("warm-up requests = %d, want 1", f.promptCount())
 	}
 }
+
+func TestHandlerRetriesGarbledReply(t *testing.T) {
+	llm := &fakeLLM{answers: []string{"aika kovaa मीटtiä", "aika kovaa lihaa"}}
+	h := newTestHandler(t, llm.serve(t), nil)
+	r := &fakeResponder{}
+	ctx := context.Background()
+
+	h.HandleEvent(ctx, ev(bot.EventMessage, "kahvia ja pihviä"), r)
+	irctest.WaitFor(t, func() bool { return r.count() == 1 })
+	if r.said[0] != "aika kovaa lihaa" || llm.promptCount() != 2 {
+		t.Errorf("said %q after %d requests", r.said[0], llm.promptCount())
+	}
+}
+
+func TestHandlerDropsReplyGarbledTwice(t *testing.T) {
+	llm := &fakeLLM{answers: []string{"kovaa मीटtiä", "привет kahvi"}}
+	h := newTestHandler(t, llm.serve(t), nil)
+	r := &fakeResponder{}
+	ctx := context.Background()
+
+	h.HandleEvent(ctx, ev(bot.EventMessage, "kahvia?"), r)
+	irctest.WaitFor(t, func() bool { return !h.Status().Busy && llm.promptCount() == 2 })
+	if r.count() != 0 {
+		t.Errorf("sent a garbled reply: %q", r.said)
+	}
+	if st := h.Status(); st.Declined != 1 {
+		t.Errorf("declined = %d, want 1", st.Declined)
+	}
+}

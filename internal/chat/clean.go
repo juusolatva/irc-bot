@@ -3,6 +3,7 @@ package chat
 import (
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"ircbot/internal/llm"
@@ -52,6 +53,31 @@ func CleanReply(text string, maxChars int) string {
 		return ""
 	}
 	return truncate(text, maxChars)
+}
+
+// ForeignLetter returns the first letter in text that belongs to none of
+// the given Unicode scripts (names as in unicode.Scripts, e.g. "Latin").
+// Small multilingual models sometimes slip a token from another language
+// into a word ("kovaa मीटtiä"); such a reply is garbled, not just
+// decorated. Digits, punctuation, symbols and emoji are not letters, and
+// combining marks are Inherited, so they always pass.
+func ForeignLetter(text string, scripts []string) (rune, bool) {
+	for _, r := range text {
+		if !unicode.IsLetter(r) || unicode.Is(unicode.Common, r) || unicode.Is(unicode.Inherited, r) {
+			continue
+		}
+		ok := false
+		for _, name := range scripts {
+			if t := unicode.Scripts[name]; t != nil && unicode.Is(t, r) {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return r, true
+		}
+	}
+	return 0, false
 }
 
 func stripQuotes(s string) string {

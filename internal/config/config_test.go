@@ -115,6 +115,8 @@ func TestValidate(t *testing.T) {
 		"policy":          func(c *Config) { c.Privacy.MemberNickPolicy = "maybe" },
 		"max lines":       func(c *Config) { c.Bot.MaxLines = 0 },
 		"log level":       func(c *Config) { c.Log.Level = "loud" },
+		"no scripts":      func(c *Config) { c.Chat.AllowedScripts = nil },
+		"unknown script":  func(c *Config) { c.Chat.AllowedScripts = []string{"Klingon"} },
 		"sub-second ttl": func(c *Config) {
 			c.LLM.Backends = []LLMBackend{{BaseURL: "http://192.0.2.1:1234/v1", Model: "m", TTL: 500 * time.Millisecond}}
 		},

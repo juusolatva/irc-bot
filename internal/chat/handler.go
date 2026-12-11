@@ -280,12 +280,11 @@ func (h *Handler) reply(parent, ctx context.Context, trigger Trigger, r bot.Resp
 		}
 	}
 
-	res, err := client.Complete(ctx, ReplyMessages(s.Persona, s.WakeWords, lines, trigger))
+	res, text, err := h.generate(ctx, client, s, ReplyMessages(s.Persona, s.WakeWords, lines, trigger))
 	if err != nil {
 		h.recordError(err)
 		return
 	}
-	text := CleanReply(res.Text, s.MaxReplyChars)
 
 	h.mu.Lock()
 	h.stats.lastBackend = res.Backend
@@ -337,6 +336,30 @@ func (h *Handler) recordError(err error) {
 	defer h.mu.Unlock()
 	h.stats.lastError = err.Error()
 	h.stats.lastErrorAt = h.now()
+}
+
+// generate asks for a reply and cleans it. A reply with letters from an
+// unexpected script is garbled; the model is asked once more, and if that
+// answer is garbled too, the reply is empty (the bot says nothing).
+func (h *Handler) generate(ctx context.Context, client *llm.Client, s config.Chat, msgs []llm.Message) (llm.Result, string, error) {
+	var res llm.Result
+	for attempt := 1; attempt <= 2; attempt++ {
+		var err error
+		res, err = client.Complete(ctx, msgs)
+		if err != nil {
+			return res, "", err
+		}
+		text := CleanReply(res.Text, s.MaxReplyChars)
+		r, foreign := ForeignLetter(text, s.AllowedScripts)
+		if !foreign {
+			return res, text, nil
+		}
+		// The text is model output about the channel; only log it at debug.
+		h.log.Info("reply has letters from an unexpected script",
+			"char", string(r), "attempt", attempt, "backend", res.Backend)
+		h.log.Debug("garbled reply text", "text", text)
+	}
+	return res, "", nil
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) error {

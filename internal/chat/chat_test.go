@@ -169,6 +169,37 @@ func TestCleanReply(t *testing.T) {
 	}
 }
 
+func TestForeignLetter(t *testing.T) {
+	latin := []string{"Latin"}
+	blocked := map[string]rune{
+		"voi ei, tuo on kyllä aika kovaa मीटtiä.": 'म',
+		"no moi привет":                           'п',
+		"hyvää 你好":                                '你',
+		"kahvi on καλό":                           'κ',
+	}
+	for text, want := range blocked {
+		if r, ok := ForeignLetter(text, latin); !ok || r != want {
+			t.Errorf("ForeignLetter(%q) = %q, %v; want %q", text, r, ok, want)
+		}
+	}
+	// Finnish and other Latin letters, digits, punctuation, symbols, emoji
+	// and combining marks pass.
+	for _, text := range []string{
+		"Äiti söi öljyä ja Åke joi kahvia",
+		"crème brûlée, façade, Straße, Ærø, łódź",
+		"klo 14:37 maksoi 3,50 € (ehkä) – ok? 100% 😄 ☕ ♥ → ✓",
+		"e\u0301 a\u0308",
+		"",
+	} {
+		if r, ok := ForeignLetter(text, latin); ok {
+			t.Errorf("ForeignLetter(%q) flagged %q", text, r)
+		}
+	}
+	if _, ok := ForeignLetter("no moi привет", []string{"Latin", "Cyrillic"}); ok {
+		t.Error("Cyrillic flagged although allowed")
+	}
+}
+
 func TestCleanReplyTruncates(t *testing.T) {
 	long := "Ensimmäinen lause on tässä. Toinen lause jatkuu pitkään ja pitkään ilman loppua"
 	if got := CleanReply(long, 50); got != "Ensimmäinen lause on tässä." {
