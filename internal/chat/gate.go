@@ -41,17 +41,21 @@ func NewGate(rnd func() float64) *Gate {
 // Decide is called for every message from someone else. It returns the
 // trigger (TriggerNone for no reply) and, for logging, the reason.
 func (g *Gate) Decide(s *config.Chat, text string, now time.Time) (Trigger, string) {
-	g.othersSinceReply++
+	since := time.Duration(1<<63 - 1)
+	if !g.lastReply.IsZero() {
+		since = now.Sub(g.lastReply)
+	}
+	// Messages within the short cooldown don't use up the follow-up slots:
+	// people answer fast, and those answers can't get a reply yet anyway.
+	// They are still in the history the model sees.
+	if since >= s.ShortCooldown {
+		g.othersSinceReply++
+	}
 	if !s.Enabled {
 		return TriggerNone, "disabled"
 	}
 	if g.RepliesLastHour(now) >= s.MaxRepliesPerHour {
 		return TriggerNone, "hourly limit"
-	}
-
-	since := time.Duration(1<<63 - 1)
-	if !g.lastReply.IsZero() {
-		since = now.Sub(g.lastReply)
 	}
 
 	if HasWakeWord(text, s.WakeWords) {
@@ -62,10 +66,10 @@ func (g *Gate) Decide(s *config.Chat, text string, now time.Time) (Trigger, stri
 	}
 
 	// The first messages right after the bot spoke are likely replies to it.
+	if !g.lastReply.IsZero() && since < s.ShortCooldown {
+		return TriggerNone, "short cooldown"
+	}
 	if !g.lastReply.IsZero() && since <= s.FollowUpWindow && g.othersSinceReply <= 2 {
-		if since < s.ShortCooldown {
-			return TriggerNone, "short cooldown"
-		}
 		return g.roll(s.FollowUpChance, TriggerFollowUp)
 	}
 

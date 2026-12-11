@@ -46,6 +46,7 @@ func TestHasWakeWord(t *testing.T) {
 
 func TestGateWakeWord(t *testing.T) {
 	s := chatSettings()
+	s.ShortCooldown = 5 * time.Second
 	now := time.Unix(10000, 0)
 	g := NewGate(fixedRand(0.5))
 
@@ -54,10 +55,10 @@ func TestGateWakeWord(t *testing.T) {
 	}
 	g.Record(now)
 	// Within the short cooldown even a wake word is ignored.
-	if tr, reason := g.Decide(&s, "kahvi!", now.Add(5*time.Second)); tr != TriggerNone || reason != "short cooldown" {
+	if tr, reason := g.Decide(&s, "kahvi!", now.Add(4*time.Second)); tr != TriggerNone || reason != "short cooldown" {
 		t.Errorf("got %v (%s), want short cooldown", tr, reason)
 	}
-	if tr, _ := g.Decide(&s, "kahvi!", now.Add(30*time.Second)); tr != TriggerWakeWord {
+	if tr, _ := g.Decide(&s, "kahvi!", now.Add(5*time.Second)); tr != TriggerWakeWord {
 		t.Errorf("after short cooldown: %v", tr)
 	}
 }
@@ -98,6 +99,30 @@ func TestGateCooldownAndFollowUp(t *testing.T) {
 	}
 	if tr, _ := g.Decide(&s, "ok", now.Add(6*time.Minute)); tr != TriggerRandom {
 		t.Errorf("after cooldown: %v", tr)
+	}
+}
+
+func TestGateFastAnswersKeepFollowUpSlots(t *testing.T) {
+	s := chatSettings()
+	s.ShortCooldown = 5 * time.Second
+	now := time.Unix(10000, 0)
+	g := NewGate(fixedRand(0))
+	g.Record(now)
+
+	// Quick answers within the short cooldown get no reply...
+	for _, d := range []time.Duration{2 * time.Second, 4 * time.Second} {
+		if tr, reason := g.Decide(&s, "heh", now.Add(d)); tr != TriggerNone || reason != "short cooldown" {
+			t.Errorf("at %v: got %v (%s), want short cooldown", d, tr, reason)
+		}
+	}
+	// ...but don't use up the two follow-up slots.
+	for _, d := range []time.Duration{6 * time.Second, 9 * time.Second} {
+		if tr, _ := g.Decide(&s, "niinpä", now.Add(d)); tr != TriggerFollowUp {
+			t.Errorf("at %v: got %v, want follow-up", d, tr)
+		}
+	}
+	if tr, reason := g.Decide(&s, "ok", now.Add(12*time.Second)); tr != TriggerNone || reason != "cooldown" {
+		t.Errorf("third message: got %v (%s), want cooldown", tr, reason)
 	}
 }
 

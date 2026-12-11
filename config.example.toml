@@ -136,7 +136,7 @@ follow_up_chance = 0.4     # one of the first two messages after the bot spoke..
 follow_up_window = "2m"    # ...within this time
 
 cooldown = "5m"            # minimum time between random/question replies
-short_cooldown = "20s"     # minimum time between wake-word and follow-up replies
+short_cooldown = "5s"      # minimum time between wake-word and follow-up replies
 max_replies_per_hour = 8
 
 # What the model sees: recent channel lines, without any names.

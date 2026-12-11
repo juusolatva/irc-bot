@@ -115,7 +115,7 @@ func defaultChat() Chat {
 		FollowUpChance:    0.4,
 		FollowUpWindow:    2 * time.Minute,
 		Cooldown:          5 * time.Minute,
-		ShortCooldown:     20 * time.Second,
+		ShortCooldown:     5 * time.Second,
 		MaxRepliesPerHour: 8,
 		HistoryLines:      30,
 		HistoryMaxAge:     time.Hour,
