@@ -40,7 +40,7 @@ timeout = "2m"
 name = "lmstudio"
 base_url = "http://localhost:1234/v1"
 model = "google/gemma-4-12b"
-reasoning_effort = "none"
+reasoning_effort = "low"
 warm_up = true
 ttl = "4h"
 
@@ -48,7 +48,7 @@ ttl = "4h"
 name = "ollama"
 base_url = "http://localhost:11434/v1"
 model = "gemma4:12b-it-qat"
-reasoning_effort = "none"
+reasoning_effort = "low"
 
 [chat]
 enabled = true

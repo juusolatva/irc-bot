@@ -75,7 +75,7 @@ func TestComplete(t *testing.T) {
 	}
 }
 
-func TestOmitsReasoningEffortWhenUnset(t *testing.T) {
+func TestOmitsUnsetFields(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var raw map[string]any
 		json.NewDecoder(r.Body).Decode(&raw)
@@ -87,9 +87,44 @@ func TestOmitsReasoningEffortWhenUnset(t *testing.T) {
 		w.Write([]byte(`{"choices":[{"message":{"content":"ok"}}]}`))
 	}))
 	defer srv.Close()
-	c := NewClient([]Backend{{BaseURL: srv.URL, Model: "m"}}, testOpts(), discard())
+	// With reasoning on and no effort set, the model's default applies.
+	opts := testOpts()
+	opts.Reasoning = true
+	c := NewClient([]Backend{{BaseURL: srv.URL, Model: "m"}}, opts, discard())
 	if _, err := c.Complete(context.Background(), nil); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestReasoningSwitch(t *testing.T) {
+	tests := []struct {
+		name       string
+		reasoning  bool
+		effort     string
+		wantEffort string
+		wantMax    int
+	}{
+		{"off overrides effort", false, "high", "none", 100},
+		{"off without effort", false, "", "none", 100},
+		{"on uses effort", true, "low", "low", 1000},
+		{"on but backend never reasons", true, "none", "none", 1000},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv, _ := fakeAPI(t, 200, ptr("ok"), func(_ *http.Request, req chatRequest) {
+				if req.ReasoningEffort != tt.wantEffort || req.MaxTokens != tt.wantMax {
+					t.Errorf("reasoning_effort %q, max_tokens %d; want %q, %d",
+						req.ReasoningEffort, req.MaxTokens, tt.wantEffort, tt.wantMax)
+				}
+			})
+			opts := testOpts()
+			opts.Reasoning = tt.reasoning
+			opts.ReasoningMaxTokens = 1000
+			c := NewClient([]Backend{{BaseURL: srv.URL + "/v1", Model: "m", ReasoningEffort: tt.effort}}, opts, discard())
+			if _, err := c.Complete(context.Background(), nil); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 

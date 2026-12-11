@@ -79,6 +79,9 @@ func (h *Handler) Reconfigure(chatCfg config.Chat, llmCfg config.LLM) {
 		Temperature: llmCfg.Temperature,
 		MaxTokens:   llmCfg.MaxTokens,
 		RetryAfter:  llmCfg.RetryAfter,
+
+		Reasoning:          llmCfg.Reasoning,
+		ReasoningMaxTokens: llmCfg.ReasoningMaxTokens,
 	}, h.log.With("component", "llm"))
 
 	model := ""

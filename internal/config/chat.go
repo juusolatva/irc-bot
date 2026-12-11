@@ -24,7 +24,14 @@ type LLM struct {
 	MaxTokens   int           `toml:"max_tokens"`
 	// RetryAfter is how long a failed backend is skipped before trying it again.
 	RetryAfter time.Duration `toml:"retry_after"`
-	Backends   []LLMBackend  `toml:"backend"`
+	// Reasoning lets models "think" before answering. Off (the default)
+	// sends reasoning_effort "none" to every backend: replies come faster
+	// and thinking adds little to short chat lines.
+	Reasoning bool `toml:"reasoning"`
+	// ReasoningMaxTokens replaces MaxTokens when Reasoning is on, because
+	// the thinking counts against the limit.
+	ReasoningMaxTokens int          `toml:"reasoning_max_tokens"`
+	Backends           []LLMBackend `toml:"backend"`
 }
 
 type LLMBackend struct {
@@ -32,8 +39,10 @@ type LLMBackend struct {
 	BaseURL string `toml:"base_url"` // e.g. http://localhost:11434/v1
 	Model   string `toml:"model"`
 	APIKey  string `toml:"api_key"`
-	// ReasoningEffort is sent as reasoning_effort when set. "none" turns
-	// thinking off on Ollama and LM Studio for models that allow it.
+	// ReasoningEffort is sent as reasoning_effort when llm.reasoning is on,
+	// e.g. "low", "medium" or "high" ("" = not sent: the model's default).
+	// "none" means this backend never reasons. With llm.reasoning off,
+	// "none" is always sent.
 	ReasoningEffort string `toml:"reasoning_effort"`
 	// WarmUp loads the model when the bot starts, when the config is
 	// reloaded and when chat is turned on, instead of on the first reply.
@@ -92,6 +101,8 @@ func defaultLLM() LLM {
 		Temperature: 0.8,
 		MaxTokens:   200,
 		RetryAfter:  time.Minute,
+
+		ReasoningMaxTokens: 2000,
 	}
 }
 
@@ -185,6 +196,9 @@ func (c *Config) validateChat(add func(string, ...any)) {
 	}
 	if l.MaxTokens < 16 {
 		add("llm.max_tokens must be at least 16")
+	}
+	if l.ReasoningMaxTokens < l.MaxTokens {
+		add("llm.reasoning_max_tokens must be at least llm.max_tokens")
 	}
 
 	for name, p := range map[string]float64{

@@ -83,6 +83,30 @@ func TestLoadEnvOverrides(t *testing.T) {
 	}
 }
 
+func TestWarnsAboutReasoningOverride(t *testing.T) {
+	content := minimal + `
+[llm]
+reasoning = true
+[[llm.backend]]
+name = "lmstudio"
+base_url = "http://192.0.2.1:1234/v1"
+model = "m"
+reasoning_effort = "none"
+[[llm.backend]]
+name = "other"
+base_url = "http://192.0.2.2:1234/v1"
+model = "m"
+reasoning_effort = "low"
+`
+	_, warnings, err := Load(writeConfig(t, content, 0o600))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "(lmstudio)") {
+		t.Errorf("warnings = %q", warnings)
+	}
+}
+
 func TestWarnsAboutReadableSecrets(t *testing.T) {
 	content := strings.Replace(minimal, `name = "!chan"`, "name = \"!chan\"\nkey = \"k\"", 1)
 	_, warnings, err := Load(writeConfig(t, content, 0o644))
@@ -102,21 +126,22 @@ func TestWarnsAboutReadableSecrets(t *testing.T) {
 
 func TestValidate(t *testing.T) {
 	tests := map[string]func(*Config){
-		"missing host":    func(c *Config) { c.Server.Host = "" },
-		"bad port":        func(c *Config) { c.Server.Port = 70000 },
-		"nick with space": func(c *Config) { c.Identity.Nick = "a b" },
-		"nick digit":      func(c *Config) { c.Identity.Nick = "1abc" },
-		"bad alt nick":    func(c *Config) { c.Identity.AltNicks = []string{"ok", "no!"} },
-		"username space":  func(c *Config) { c.Identity.Username = "a b" },
-		"realname crlf":   func(c *Config) { c.Identity.Realname = "x\r\nQUIT" },
-		"channel prefix":  func(c *Config) { c.Channel.Name = "chan" },
-		"channel comma":   func(c *Config) { c.Channel.Name = "#a,#b" },
-		"key with space":  func(c *Config) { c.Channel.Key = "a b" },
-		"policy":          func(c *Config) { c.Privacy.MemberNickPolicy = "maybe" },
-		"max lines":       func(c *Config) { c.Bot.MaxLines = 0 },
-		"log level":       func(c *Config) { c.Log.Level = "loud" },
-		"no scripts":      func(c *Config) { c.Chat.AllowedScripts = nil },
-		"unknown script":  func(c *Config) { c.Chat.AllowedScripts = []string{"Klingon"} },
+		"missing host":     func(c *Config) { c.Server.Host = "" },
+		"bad port":         func(c *Config) { c.Server.Port = 70000 },
+		"nick with space":  func(c *Config) { c.Identity.Nick = "a b" },
+		"nick digit":       func(c *Config) { c.Identity.Nick = "1abc" },
+		"bad alt nick":     func(c *Config) { c.Identity.AltNicks = []string{"ok", "no!"} },
+		"username space":   func(c *Config) { c.Identity.Username = "a b" },
+		"realname crlf":    func(c *Config) { c.Identity.Realname = "x\r\nQUIT" },
+		"channel prefix":   func(c *Config) { c.Channel.Name = "chan" },
+		"channel comma":    func(c *Config) { c.Channel.Name = "#a,#b" },
+		"key with space":   func(c *Config) { c.Channel.Key = "a b" },
+		"policy":           func(c *Config) { c.Privacy.MemberNickPolicy = "maybe" },
+		"max lines":        func(c *Config) { c.Bot.MaxLines = 0 },
+		"log level":        func(c *Config) { c.Log.Level = "loud" },
+		"reasoning tokens": func(c *Config) { c.LLM.ReasoningMaxTokens = c.LLM.MaxTokens - 1 },
+		"no scripts":       func(c *Config) { c.Chat.AllowedScripts = nil },
+		"unknown script":   func(c *Config) { c.Chat.AllowedScripts = []string{"Klingon"} },
 		"sub-second ttl": func(c *Config) {
 			c.LLM.Backends = []LLMBackend{{BaseURL: "http://192.0.2.1:1234/v1", Model: "m", TTL: 500 * time.Millisecond}}
 		},

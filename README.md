@@ -169,8 +169,11 @@ and "typing" time before being sent.
 
 The model is asked through any OpenAI-compatible API (Ollama, LM Studio).
 Backends are tried in order, and one that fails is skipped for a while.
-Reasoning (`<think>` blocks, separate reasoning fields) never reaches the
-channel. Model output is cleaned into one plain line and then passes the
+Thinking is off by default (`llm.reasoning = false`): replies come faster,
+and short chat lines gain little from it. Turn it on to experiment; each
+backend's `reasoning_effort` then sets how hard the model thinks, and
+`llm.reasoning_max_tokens` leaves room for the thinking. Reasoning
+(`<think>` blocks, separate reasoning fields) never reaches the channel. Model output is cleaned into one plain line and then passes the
 privacy filter like everything else.
 
 The built-in persona is a casual Finnish IRC regular. Set `chat.persona_file`

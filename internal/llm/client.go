@@ -27,10 +27,13 @@ type Message struct {
 
 // Backend is one OpenAI-compatible server and model.
 type Backend struct {
-	Name            string
-	BaseURL         string // including /v1
-	Model           string
-	APIKey          string
+	Name    string
+	BaseURL string // including /v1
+	Model   string
+	APIKey  string
+	// ReasoningEffort is sent as reasoning_effort when Options.Reasoning is
+	// on ("" = not sent: the model's default). "none" means this backend
+	// never reasons.
 	ReasoningEffort string
 	// WarmUp makes WarmUp load this backend's model ahead of the first reply.
 	WarmUp bool
@@ -45,6 +48,12 @@ type Options struct {
 	Temperature float64
 	MaxTokens   int
 	RetryAfter  time.Duration
+	// Reasoning lets models "think" before answering. Off sends
+	// reasoning_effort "none" to every backend.
+	Reasoning bool
+	// ReasoningMaxTokens replaces MaxTokens when Reasoning is on: the
+	// thinking counts against the limit.
+	ReasoningMaxTokens int
 }
 
 // ErrNoBackend is returned when every backend failed or is being skipped.
@@ -98,10 +107,15 @@ func (c *Client) Complete(ctx context.Context, msgs []Message) (Result, error) {
 			continue
 		}
 		start := time.Now()
-		text, err := c.complete(ctx, b, msgs, c.opts.MaxTokens)
+		text, finish, err := c.complete(ctx, b, msgs, c.maxTokens())
 		if err == nil {
 			c.markUp(i)
-			return Result{Text: StripReasoning(text), Backend: b.Name, Elapsed: time.Since(start)}, nil
+			text = StripReasoning(text)
+			if finish == "length" && text == "" {
+				c.log.Warn("the token limit ran out before the model wrote a reply",
+					"backend", b.Name, "hint", c.tokenLimitHint())
+			}
+			return Result{Text: text, Backend: b.Name, Elapsed: time.Since(start)}, nil
 		}
 		if ctx.Err() != nil {
 			return Result{}, ctx.Err()
@@ -129,7 +143,7 @@ func (c *Client) WarmUp(ctx context.Context) int {
 			continue
 		}
 		start := time.Now()
-		if _, err := c.complete(ctx, b, warmUpMessages, 1); err != nil {
+		if _, _, err := c.complete(ctx, b, warmUpMessages, 1); err != nil {
 			if ctx.Err() != nil {
 				return ok
 			}
@@ -151,6 +165,28 @@ func (c *Client) HasWarmUp() bool {
 		}
 	}
 	return false
+}
+
+func (c *Client) maxTokens() int {
+	if c.opts.Reasoning {
+		return c.opts.ReasoningMaxTokens
+	}
+	return c.opts.MaxTokens
+}
+
+func (c *Client) tokenLimitHint() string {
+	if c.opts.Reasoning {
+		return "the thinking used it up; raise llm.reasoning_max_tokens or lower reasoning_effort"
+	}
+	return "raise llm.max_tokens; if the model thinks anyway, turn thinking off for it in the server"
+}
+
+// reasoningEffort is the reasoning_effort value to send to b ("" = not sent).
+func (c *Client) reasoningEffort(b Backend) string {
+	if !c.opts.Reasoning || b.ReasoningEffort == "none" {
+		return "none"
+	}
+	return b.ReasoningEffort
 }
 
 func (c *Client) isDown(i int) bool {
@@ -193,24 +229,25 @@ type chatResponse struct {
 	} `json:"error"`
 }
 
-func (c *Client) complete(ctx context.Context, b Backend, msgs []Message, maxTokens int) (string, error) {
+// complete sends one request and returns the raw answer and finish reason.
+func (c *Client) complete(ctx context.Context, b Backend, msgs []Message, maxTokens int) (text, finish string, err error) {
 	body, err := json.Marshal(chatRequest{
 		Model:           b.Model,
 		Messages:        msgs,
 		Temperature:     c.opts.Temperature,
 		MaxTokens:       maxTokens,
-		ReasoningEffort: b.ReasoningEffort,
+		ReasoningEffort: c.reasoningEffort(b),
 		TTL:             int64(b.TTL / time.Second),
 	})
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, c.opts.Timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, b.BaseURL+"/chat/completions", bytes.NewReader(body))
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if b.APIKey != "" {
@@ -219,12 +256,12 @@ func (c *Client) complete(ctx context.Context, b Backend, msgs []Message, maxTok
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 
 	var cr chatResponse
@@ -237,22 +274,19 @@ func (c *Client) complete(ctx context.Context, b Backend, msgs []Message, maxTok
 		if len(msg) > 200 {
 			msg = msg[:200]
 		}
-		return "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, msg)
+		return "", "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, msg)
 	}
 	if jsonErr != nil {
-		return "", fmt.Errorf("decoding response: %w", jsonErr)
+		return "", "", fmt.Errorf("decoding response: %w", jsonErr)
 	}
 	if len(cr.Choices) == 0 {
-		return "", errors.New("response has no choices")
+		return "", "", errors.New("response has no choices")
 	}
 	ch := cr.Choices[0]
 	if ch.Message.Content == nil {
-		return "", nil
+		return "", ch.FinishReason, nil
 	}
-	if ch.FinishReason == "length" {
-		c.log.Debug("LLM answer hit max_tokens", "backend", b.Name)
-	}
-	return *ch.Message.Content, nil
+	return *ch.Message.Content, ch.FinishReason, nil
 }
 
 var (
