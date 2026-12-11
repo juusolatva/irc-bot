@@ -8,6 +8,11 @@
 host = "irc.example.net"   # pick an IRCnet server near you
 port = 6697
 tls = true                 # check that the server supports TLS on this port
+# Check the server's certificate. With a round-robin host name, some servers
+# behind it may have a certificate that doesn't cover that name, and the
+# connection to them fails: connect to one server by its own name, or turn
+# this off to accept any certificate.
+tls_verify = true
 # Server password, if the server needs one. Prefer the environment
 # variable IRCBOT_SERVER_PASSWORD so it isn't stored on disk.
 password = ""

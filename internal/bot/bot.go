@@ -75,6 +75,7 @@ func New(cfg *config.Config, log *slog.Logger, handlers ...Handler) *Bot {
 		Host:           cfg.Server.Host,
 		Port:           cfg.Server.Port,
 		TLS:            cfg.Server.TLS,
+		TLSSkipVerify:  !cfg.Server.TLSVerify,
 		Password:       cfg.Server.Password,
 		Nick:           cfg.Identity.Nick,
 		AltNicks:       cfg.Identity.AltNicks,

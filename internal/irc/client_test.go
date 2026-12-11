@@ -1,8 +1,12 @@
 package irc
 
 import (
+	"bufio"
 	"context"
+	"crypto/tls"
 	"log/slog"
+	"net"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync"
@@ -329,5 +333,58 @@ func TestBackoff(t *testing.T) {
 		if d < b*8/10 || d > b*12/10 {
 			t.Errorf("attempt %d: %v not within 20%% of %v", attempt, d, b)
 		}
+	}
+}
+
+func TestClientTLSVerify(t *testing.T) {
+	// httptest's certificate is self-signed, like a certificate for another
+	// name: verification must fail unless it is turned off.
+	hs := httptest.NewUnstartedServer(nil)
+	hs.StartTLS()
+	cert := hs.TLS.Certificates
+	hs.Close()
+
+	for _, skip := range []bool{false, true} {
+		t.Run(map[bool]string{false: "verify", true: "skip"}[skip], func(t *testing.T) {
+			ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: cert})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { ln.Close() })
+			lines := make(chan string, 4)
+			go func() {
+				conn, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				defer conn.Close()
+				r := bufio.NewReader(conn)
+				for {
+					line, err := r.ReadString('\n')
+					if err != nil {
+						return
+					}
+					lines <- strings.TrimSpace(line)
+				}
+			}()
+
+			cfg := testConfig(ln.Addr().(*net.TCPAddr).Port)
+			cfg.TLS = true
+			cfg.TLSSkipVerify = skip
+			startClient(t, cfg, &recorder{})
+
+			select {
+			case line := <-lines:
+				if !skip {
+					t.Errorf("connected despite an untrusted certificate: got %q", line)
+				} else if line != "NICK testbot" {
+					t.Errorf("first line = %q", line)
+				}
+			case <-time.After(500 * time.Millisecond):
+				if skip {
+					t.Error("no registration with verification off")
+				}
+			}
+		})
 	}
 }

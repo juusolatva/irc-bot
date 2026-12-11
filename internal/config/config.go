@@ -40,6 +40,7 @@ type Server struct {
 	Host           string        `toml:"host"`
 	Port           int           `toml:"port"`
 	TLS            bool          `toml:"tls"`
+	TLSVerify      bool          `toml:"tls_verify"` // check the server certificate
 	Password       string        `toml:"password"`
 	ConnectTimeout time.Duration `toml:"connect_timeout"`
 	PingInterval   time.Duration `toml:"ping_interval"`
@@ -99,6 +100,7 @@ func Default() Config {
 		Server: Server{
 			Port:           6697,
 			TLS:            true,
+			TLSVerify:      true,
 			ConnectTimeout: 30 * time.Second,
 			PingInterval:   2 * time.Minute,
 			PingTimeout:    time.Minute,
@@ -221,6 +223,8 @@ func (c *Config) warnings(path string, fileSecrets bool) []string {
 	var w []string
 	if !c.Server.TLS {
 		w = append(w, "server.tls is off: the connection and channel traffic are unencrypted")
+	} else if !c.Server.TLSVerify {
+		w = append(w, "server.tls_verify is off: the server certificate is not checked")
 	}
 	if c.Privacy.MemberNickPolicy == privacy.PolicyOff {
 		w = append(w, "privacy.member_nick_policy is off: replies may mention other users' nicks")

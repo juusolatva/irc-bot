@@ -18,10 +18,13 @@ import (
 
 // Config holds connection settings for a Client.
 type Config struct {
-	Host     string
-	Port     int
-	TLS      bool
-	Password string // server password (PASS), optional
+	Host string
+	Port int
+	TLS  bool
+	// TLSSkipVerify accepts any server certificate, e.g. when a round-robin
+	// host name leads to servers whose certificates don't all cover it.
+	TLSSkipVerify bool
+	Password      string // server password (PASS), optional
 
 	Nick     string
 	AltNicks []string
@@ -231,8 +234,9 @@ func (c *Client) dial(ctx context.Context) (net.Conn, error) {
 		return conn, nil
 	}
 	tc := tls.Client(conn, &tls.Config{
-		ServerName: c.cfg.Host,
-		MinVersion: tls.VersionTLS12,
+		ServerName:         c.cfg.Host,
+		MinVersion:         tls.VersionTLS12,
+		InsecureSkipVerify: c.cfg.TLSSkipVerify,
 	})
 	hctx, cancel := context.WithTimeout(ctx, c.cfg.ConnectTimeout)
 	defer cancel()
