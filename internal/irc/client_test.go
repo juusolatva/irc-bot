@@ -154,6 +154,48 @@ func TestClientInvisibleResetsOnReconnect(t *testing.T) {
 	irctest.WaitFor(t, c.Invisible)
 }
 
+// syncBuffer collects log output; safe for the client's read goroutine.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (w *syncBuffer) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.b.Write(p)
+}
+
+func (w *syncBuffer) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.b.String()
+}
+
+func TestClientWarnsAboutShortNicklen(t *testing.T) {
+	for _, tt := range []struct {
+		nicklen string
+		warn    bool
+	}{{"15", false}, {"7", false}, {"5", true}} {
+		t.Run("NICKLEN="+tt.nicklen, func(t *testing.T) {
+			srv := irctest.NewServer(t)
+			cfg := testConfig(srv.Port()) // nick "testbot", 7 characters
+			logs := &syncBuffer{}
+			cfg.Logger = slog.New(slog.NewTextHandler(logs, nil))
+			c, _, _ := startClient(t, cfg, &recorder{})
+
+			conn := srv.Accept()
+			conn.Expect("USER")
+			conn.Welcome("testbot")
+			conn.Send(":irc.test 005 testbot NICKLEN=" + tt.nicklen + " :are supported by this server")
+			irctest.WaitFor(t, func() bool { _, ok := c.ISupport("NICKLEN"); return ok })
+			if got := strings.Contains(logs.String(), "longer than this server allows"); got != tt.warn {
+				t.Errorf("warned = %v, want %v; logs:\n%s", got, tt.warn, logs.String())
+			}
+		})
+	}
+}
+
 func TestClientNickFallback(t *testing.T) {
 	srv := irctest.NewServer(t)
 	cfg := testConfig(srv.Port())

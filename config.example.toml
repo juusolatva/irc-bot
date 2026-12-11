@@ -20,7 +20,8 @@ reconnect_max = "10m"
 
 [identity]
 # The nick is never given to the language model and is filtered from
-# everything the bot says. IRCnet allows at most 9 characters.
+# everything the bot says. IRCnet allows up to 15 characters (older servers
+# and the RFC only 9); the bot warns if the server's limit is shorter.
 nick = "changeme"
 # Tried in order if the nick is taken. IRCnet locks a nick for a while after
 # a disconnect, so a fallback is useful. After these, random digits are used.

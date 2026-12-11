@@ -219,9 +219,6 @@ func (c *Config) Validate() error {
 
 func (c *Config) warnings(path string, fileSecrets bool) []string {
 	var w []string
-	if len(c.Identity.Nick) > 9 {
-		w = append(w, "identity.nick is longer than 9 characters, which IRCnet does not allow")
-	}
 	if !c.Server.TLS {
 		w = append(w, "server.tls is off: the connection and channel traffic are unencrypted")
 	}

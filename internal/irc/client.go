@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -393,6 +394,12 @@ func (c *Client) handleInternal(m *Message) error {
 		for _, p := range m.Params[1 : len(m.Params)-1] {
 			k, v, _ := strings.Cut(p, "=")
 			c.isupport[strings.ToUpper(k)] = v
+			if strings.EqualFold(k, "NICKLEN") {
+				if n, err := strconv.Atoi(v); err == nil && len(c.cfg.Nick) > n {
+					c.log.Warn("the configured nick is longer than this server allows; it may be cut short or refused",
+						"nicklen", n, "length", len(c.cfg.Nick))
+				}
+			}
 		}
 		c.mu.Unlock()
 	case "NICK":
@@ -460,7 +467,8 @@ func (c *Client) Invisible() bool {
 
 // nextNick returns the next nick to try during registration: configured
 // alternatives first, then the main nick with random digits, kept within 9
-// characters (the IRCnet NICKLEN).
+// characters: the server's NICKLEN isn't known before registration, and 9 is
+// the RFC minimum every server accepts (IRCnet allows 15).
 func (c *Client) nextNick() string {
 	c.mu.Lock()
 	i := c.nickTry
