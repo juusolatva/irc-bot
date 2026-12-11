@@ -165,8 +165,8 @@ max_reply_chars = 300
 # Unicode scripts the letters of a reply may use. Small models sometimes slip
 # a token from another language into a word (e.g. Devanagari in the middle of
 # Finnish). Such a reply is never sent: the model is asked once more, and if
-# that answer is garbled too, the bot says nothing. Digits, punctuation and
-# emoji always pass. Add e.g. "Cyrillic" or "Greek" if the channel uses them.
+# that answer is garbled too, the bot says nothing. Digits and punctuation
+# always pass (emoji are removed from replies anyway). Add e.g. "Cyrillic" or "Greek" if the channel uses them.
 allowed_scripts = ["Latin"]
 
 # Ask the model first whether it wants to say anything (random and question

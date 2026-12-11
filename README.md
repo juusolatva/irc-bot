@@ -173,7 +173,8 @@ Thinking is off by default (`llm.reasoning = false`): replies come faster,
 and short chat lines gain little from it. Turn it on to experiment; each
 backend's `reasoning_effort` then sets how hard the model thinks, and
 `llm.reasoning_max_tokens` leaves room for the thinking. Reasoning
-(`<think>` blocks, separate reasoning fields) never reaches the channel. Model output is cleaned into one plain line and then passes the
+(`<think>` blocks, separate reasoning fields) never reaches the channel. Model output is cleaned into one plain line, emoji are
+removed (text emoticons like `:)` stay), and the result passes the
 privacy filter like everything else.
 
 The built-in persona is a casual Finnish IRC regular. To shape it:

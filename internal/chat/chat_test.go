@@ -185,12 +185,52 @@ func TestCleanReply(t *testing.T) {
 		"":                                    "",
 		"Joku: Sinä: tupla":                   "tupla",
 		// Seen from ministral-3: a meta note after the message.
-		"kalliita sitä, mutta mitäs menosta? 😅\n\n*(ei viestiä)*": "kalliita sitä, mutta mitäs menosta? 😅",
+		"kalliita sitä, mutta mitäs menosta? 😅\n\n*(ei viestiä)*": "kalliita sitä, mutta mitäs menosta?",
 	}
 	for in, want := range tests {
 		if got := CleanReply(in, 300); got != want {
 			t.Errorf("CleanReply(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestStripEmoji(t *testing.T) {
+	removed := map[string]string{
+		"hyvä idea 😄 joo":    "hyvä idea  joo", // CleanReply collapses spaces
+		"hyvä 👍.":            "hyvä.",
+		"no niin! 🎉🎉":        "no niin! ",
+		"✨ uusi juttu ✨":     " uusi juttu ",
+		"kiitti ❤️":          "kiitti ",
+		"joo 👍🏽":             "joo ",
+		"perhe 👨‍👩‍👧 kotona": "perhe  kotona",
+		"lippu 🇫🇮 salkoon":   "lippu  salkoon",
+		"valmis ✅, seuraava": "valmis, seuraava",
+		"aamu ☕ ja ⏰ soi ⭐":  "aamu  ja  soi ",
+		"numero 1️⃣ tähän":   "numero 1 tähän",
+		"🤔":                  "",
+	}
+	for in, want := range removed {
+		if got := stripEmoji(in); got != want {
+			t.Errorf("stripEmoji(%q) = %q, want %q", in, got, want)
+		}
+	}
+	kept := []string{
+		"joo :) ja :D ja ;-) ja <3 ja ^^ ja xD",
+		"mitä ? kirjoitti noin , ihan tahallaan",
+		"hinta 5 € → 10 €, © ja ™ ja ° ja ½",
+		"äöå ÄÖÅ ß é ñ ž",
+		"nuoli ← → ↑ ↓ ja ▪ ja •",
+	}
+	for _, in := range kept {
+		if got := stripEmoji(in); got != in {
+			t.Errorf("stripEmoji(%q) = %q, want unchanged", in, got)
+		}
+	}
+	if got := CleanReply("hyvä idea 😄 joo 👍.", 300); got != "hyvä idea joo." {
+		t.Errorf("CleanReply with emoji = %q", got)
+	}
+	if got := CleanReply("😂😂", 300); got != "" {
+		t.Errorf("CleanReply with only emoji = %q, want empty", got)
 	}
 }
 
