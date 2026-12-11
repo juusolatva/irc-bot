@@ -296,3 +296,21 @@ func TestReconnectRejoins(t *testing.T) {
 	connect(t, srv, b, rec)
 	rec.waitKind(t, EventJoined, 2)
 }
+
+func TestIncomingTextHasNoNicks(t *testing.T) {
+	_, conn, rec := setup(t, nil)
+	conn.Send(
+		":Pekka!p@h PRIVMSG !ABCDEkahvi :kahvibot: oletko botti?",
+		":Pekka!p@h PRIVMSG !ABCDEkahvi :liisa_ ja KahviBot juttelee",
+		":Pekka!p@h PRIVMSG !ABCDEkahvi :kahvibot",
+	)
+	msgs := rec.waitKind(t, EventMessage, 2)
+	time.Sleep(50 * time.Millisecond)
+	msgs = rec.waitKind(t, EventMessage, 2)
+	if len(msgs) != 2 {
+		t.Fatalf("got %d events, want 2 (a message that is only a nick is dropped)", len(msgs))
+	}
+	if msgs[0].Text != "oletko botti?" || msgs[1].Text != "ja juttelee" {
+		t.Errorf("texts = %q, %q", msgs[0].Text, msgs[1].Text)
+	}
+}

@@ -148,3 +148,24 @@ func TestEmpty(t *testing.T) {
 		}
 	}
 }
+
+func TestRedactIncoming(t *testing.T) {
+	s := NewScrubber(PolicyOff, 3) // Redact ignores the member policy
+	s.SetIdentity("nick", "vqx7m")
+	s.SetIdentity("host", "dsl-1.isp.test")
+	members := []string{"Pekka", "jo"}
+	tests := map[string]string{
+		"vqx7m: moi":                          "moi",
+		"VQX7M, mitä kuuluu?":                 "mitä kuuluu?",
+		"pekka sanoi että vqx7m on botti":     "sanoi että on botti",
+		"se tulee dsl-1.ISP.test osoitteesta": "se tulee osoitteesta",
+		"jo nyt on kumma":                     "jo nyt on kumma", // shorter than min nick length
+		"tavallinen viesti":                   "tavallinen viesti",
+		"vqx7m":                               "",
+	}
+	for in, want := range tests {
+		if got := s.Redact(in, members); got != want {
+			t.Errorf("Redact(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

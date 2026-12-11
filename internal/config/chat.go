@@ -177,9 +177,19 @@ func (c *Config) validateChat(add func(string, ...any)) {
 			add("chat.%s must be between 0 and 1", name)
 		}
 	}
+	nicks := append([]string{c.Identity.Nick}, c.Identity.AltNicks...)
 	for _, w := range ch.WakeWords {
-		if len([]rune(strings.TrimSpace(w))) < 2 {
+		w = strings.ToLower(strings.TrimSpace(w))
+		if len([]rune(w)) < 2 {
 			add("chat.wake_words entry %q is too short", w)
+			continue
+		}
+		// People use the wake word openly; it must not give away the nick.
+		for _, n := range nicks {
+			n = strings.ToLower(n)
+			if n != "" && (strings.Contains(n, w) || strings.Contains(w, n)) {
+				add("chat.wake_words entry %q overlaps the nick %q and would reveal it; choose an unrelated nick or wake word", w, n)
+			}
 		}
 	}
 	if ch.MaxRepliesPerHour < 1 {

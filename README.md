@@ -15,7 +15,10 @@ not be linkable to its nick, host or the machine it runs on. This is enforced
 in layers:
 
 1. **Handlers and the language model never see identities.** Channel events (`bot.Event`) carry only
-   the text and a timestamp, with no sender nick, user or host. The language
+   the text and a timestamp, with no sender nick, user or host. The bot's own
+   nicks, its host and server names, and other members' nicks are also
+   removed from the message text itself, so the model doesn't learn them even
+   when people write them. The language
    model therefore can't learn or repeat anyone's identity, and it behaves the
    same on anonymous and ordinary channels.
 2. **Everything sent passes the privacy filter** (`internal/privacy`). The
@@ -128,7 +131,8 @@ and decides for each message whether to reply. Several things can trigger a
 reply:
 
 - **A wake word** (`chat.wake_words`, set in the config): very likely to get
-  a reply. A word matches at its start, so Finnish inflections match too
+  a reply. People use it openly, so the bot refuses to start if it overlaps
+  the nick. A word matches at its start, so Finnish inflections match too
   ("kahvi" also matches "kahvia" and "kahville"). If a wake word arrives while
   a reply is being prepared, the bot answers it afterwards.
 - **A follow-up:** one of the first two messages shortly after the bot spoke

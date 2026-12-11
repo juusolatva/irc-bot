@@ -482,6 +482,15 @@ func (b *Bot) onPrivmsg(c *irc.Client, src irc.Source, target, text string) {
 	}
 	b.mu.Unlock()
 
+	b.mu.Lock()
+	members := make([]string, 0, len(b.members))
+	for _, n := range b.members {
+		members = append(members, n)
+	}
+	b.mu.Unlock()
+	if text = b.scrubber.Redact(text, members); text == "" {
+		return
+	}
 	b.emit(kind, text)
 }
 

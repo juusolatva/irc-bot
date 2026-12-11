@@ -8,8 +8,8 @@ reconnect_min = "5s"
 reconnect_max = "30s"
 
 [identity]
-nick = "kahvibot"
-alt_nicks = ["kahvibot_"]
+nick = "vqx7m"
+alt_nicks = ["vqx7m_"]
 
 [channel]
 name = "#testi"

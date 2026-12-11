@@ -105,7 +105,8 @@ enabled = true
 # Words that make the bot likely to answer. Matched at the start of a word,
 # case-insensitively, so inflected forms match ("kahvi" -> "kahvia", "kahville").
 # Phrases with spaces are matched as-is. The model is told it is addressed
-# with these words. Don't use the bot's nick here.
+# with these words. A wake word must not overlap the nick (e.g. "kahvi" and
+# "kahvibot"): it would give the nick away, so the bot refuses to start.
 wake_words = ["kahvi"]
 
 # Chances of replying (0.0 - 1.0):

@@ -131,6 +131,54 @@ func (s *Scrubber) Clean(text string, members []string) Result {
 	return Result{Text: text, Reason: "member-nick-redacted"}
 }
 
+// Redact removes identity terms and member nicks from incoming channel text
+// before it is passed on to handlers and the language model, so the model
+// never learns the bot's nick or anyone else's, even when people write them.
+// Unlike Clean it never drops the message and ignores the member policy.
+func (s *Scrubber) Redact(text string, members []string) string {
+	var terms []string
+	s.mu.RLock()
+	for _, ts := range s.identity {
+		terms = append(terms, ts...)
+	}
+	s.mu.RUnlock()
+	for _, nick := range members {
+		if len(nick) >= s.minNickLen {
+			terms = append(terms, irc.FoldCase(nick))
+		}
+	}
+
+	changed := false
+	for _, term := range terms {
+		folded := irc.FoldCase(text)
+		if !containsTerm(folded, term) {
+			continue
+		}
+		changed = true
+		if isNickLike(term) {
+			text = removeTerm(text, folded, term)
+			continue
+		}
+		// Not a nick (host name, real name): remove every occurrence.
+		var b strings.Builder
+		pos := 0
+		for {
+			i := strings.Index(folded[pos:], term)
+			if i < 0 {
+				break
+			}
+			b.WriteString(text[pos : pos+i])
+			pos += i + len(term)
+		}
+		b.WriteString(text[pos:])
+		text = b.String()
+	}
+	if !changed {
+		return text
+	}
+	return strings.Join(strings.Fields(text), " ")
+}
+
 // Normalize makes text safe to send as one IRC line: control and formatting
 // characters (including the CTCP marker \x01) are removed, all whitespace
 // runs become single spaces, and leading characters that other bots or
