@@ -373,9 +373,10 @@ func TestIncomingTextHasNoNicks(t *testing.T) {
 		":Pekka!p@h PRIVMSG !ABCDEkahvi :liisa_ ja KahviBot juttelee",
 		":Pekka!p@h PRIVMSG !ABCDEkahvi :kahvibot",
 	)
-	msgs := rec.waitKind(t, EventMessage, 2)
+	rec.waitKind(t, EventMessage, 2)
+	// Give a third message time to arrive if it was wrongly let through.
 	time.Sleep(50 * time.Millisecond)
-	msgs = rec.waitKind(t, EventMessage, 2)
+	msgs := rec.waitKind(t, EventMessage, 2)
 	if len(msgs) != 2 {
 		t.Fatalf("got %d events, want 2 (a message that is only a nick is dropped)", len(msgs))
 	}

@@ -304,7 +304,7 @@ func TestHandlerQueuesWakeWordWhileBusy(t *testing.T) {
 	irctest.WaitFor(t, func() bool { return llm.promptCount() == 2 })
 	h.HandleEvent(ctx, ev(bot.EventMessage, "kahvi hei"), r)
 	deadline := time.Now().Add(3 * time.Second)
-	for !(llm.promptCount() == 3 && r.count() == 3) {
+	for llm.promptCount() != 3 || r.count() != 3 {
 		if time.Now().After(deadline) {
 			t.Fatalf("prompts=%d said=%q status=%+v", llm.promptCount(), r.said, h.Status())
 		}
