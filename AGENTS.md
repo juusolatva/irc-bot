@@ -195,7 +195,9 @@ Remaining:
   this repository (if they are installed for selected repositories only, add
   `irc-bot`). Check that their plans cover private repositories.
 - [ ] **Branch protection** on `main` once CI runs: require both test jobs,
-  golangci-lint, govulncheck, SonarQube Cloud, the OSV-Scanner PR scan and
-  "Guard OSV result files".
+  golangci-lint, govulncheck, "SonarCloud Code Analysis" (the quality gate
+  SonarQube Cloud reports after a scan), the OSV-Scanner PR scan and
+  "Guard OSV result files". Don't require the CI job "SonarQube Cloud": it
+  passes without scanning when `SONAR_TOKEN` is unavailable.
 - [ ] **Status badges** in README.md once the workflows and SonarQube project
   exist (private-repository badges may need a token).
