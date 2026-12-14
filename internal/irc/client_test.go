@@ -95,6 +95,32 @@ func TestClientRegistrationAndPing(t *testing.T) {
 	conn.Expect("PRIVMSG #chan :hello world")
 }
 
+func TestClientSkipsOverlongLines(t *testing.T) {
+	srv := irctest.NewServer(t)
+	rec := &recorder{}
+	c, _, _ := startClient(t, testConfig(srv.Port()), rec)
+	conn := srv.Accept()
+	conn.Expect("USER")
+	conn.Welcome("testbot")
+	irctest.WaitFor(t, c.Registered)
+
+	// Longer than the read buffer several times over; the connection
+	// survives and the next line is handled.
+	conn.Send(":Pekka!p@h PRIVMSG #chan :"+strings.Repeat("x", 3*readBufSize), "PING :after")
+	conn.Expect("PONG after")
+
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	for _, m := range rec.msgs {
+		if m.Command == "PRIVMSG" {
+			t.Errorf("overlong line was handled: %d bytes", len(m.Trailing()))
+		}
+	}
+	if rec.disconnects != 0 {
+		t.Errorf("disconnects = %d, want 0", rec.disconnects)
+	}
+}
+
 func TestClientSetsInvisible(t *testing.T) {
 	srv := irctest.NewServer(t)
 	c, _, _ := startClient(t, testConfig(srv.Port()), &recorder{})

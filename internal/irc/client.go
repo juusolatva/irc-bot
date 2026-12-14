@@ -322,17 +322,7 @@ func (c *Client) register() error {
 func (c *Client) readLoop(conn net.Conn) error {
 	r := bufio.NewReaderSize(conn, readBufSize)
 	for {
-		raw, err := r.ReadSlice('\n')
-		if errors.Is(err, bufio.ErrBufferFull) {
-			c.log.Warn("discarding overlong line from server")
-			for errors.Is(err, bufio.ErrBufferFull) {
-				_, err = r.ReadSlice('\n')
-			}
-			if err != nil {
-				return err
-			}
-			continue
-		}
+		raw, err := c.readLine(r)
 		if err != nil {
 			return err
 		}
@@ -350,6 +340,24 @@ func (c *Client) readLoop(conn net.Conn) error {
 		}
 		if c.handler != nil {
 			c.handler.HandleMessage(c, m)
+		}
+	}
+}
+
+// readLine returns the next line from the server, skipping lines too long
+// for the read buffer. The slice is valid until the next read.
+func (c *Client) readLine(r *bufio.Reader) ([]byte, error) {
+	for {
+		raw, err := r.ReadSlice('\n')
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			return raw, err
+		}
+		c.log.Warn("discarding overlong line from server")
+		for errors.Is(err, bufio.ErrBufferFull) {
+			_, err = r.ReadSlice('\n')
+		}
+		if err != nil {
+			return nil, err
 		}
 	}
 }
