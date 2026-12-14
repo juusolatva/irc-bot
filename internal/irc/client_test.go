@@ -209,7 +209,7 @@ func TestClientNeverLogsPassword(t *testing.T) {
 	cfg.Password = password
 	logs := &syncBuffer{}
 	cfg.Logger = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	startClient(t, cfg, &recorder{})
+	c, _, _ := startClient(t, cfg, &recorder{})
 
 	// The server gets the password; the debug log shows the line redacted
 	// and the other registration lines as they are.
@@ -217,6 +217,23 @@ func TestClientNeverLogsPassword(t *testing.T) {
 	conn.ExpectExact("PASS " + password)
 	conn.Expect("USER")
 	irctest.WaitFor(t, func() bool { return strings.Contains(logs.String(), "USER tb") })
+
+	// A PASS queued with Send is redacted too, however the command is
+	// written.
+	conn.Welcome("testbot")
+	irctest.WaitFor(t, c.Registered)
+	for _, m := range []*Message{NewMessage("PASS", password), {Command: "pass", Params: []string{password}}} {
+		if err := c.Send(m); err != nil {
+			t.Fatal(err)
+		}
+		conn.Expect(m.Command + " " + password)
+	}
+	// The queue is written in order, so this line is logged after the PASS lines.
+	if err := c.Send(NewMessage("PING", "after")); err != nil {
+		t.Fatal(err)
+	}
+	conn.Expect("PING after")
+	irctest.WaitFor(t, func() bool { return strings.Contains(logs.String(), "PING after") })
 
 	got := logs.String()
 	if strings.Contains(got, password) {

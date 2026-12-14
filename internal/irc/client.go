@@ -600,9 +600,14 @@ func (c *Client) writePassword() error {
 	return c.writeConn(line)
 }
 
-// writeLine logs line at debug level and sends it.
+// writeLine logs line at debug level and sends it. A PASS line is logged
+// redacted, in case one is ever queued with Send instead of writePassword.
 func (c *Client) writeLine(line string) error {
-	c.log.Debug(">>", "line", line)
+	if m, err := Parse(line); err == nil && m.Command == "PASS" {
+		c.log.Debug(">>", "line", "PASS <redacted>")
+	} else {
+		c.log.Debug(">>", "line", line)
+	}
 	return c.writeConn(line)
 }
 
