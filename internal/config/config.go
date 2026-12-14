@@ -177,17 +177,29 @@ func (c *Config) Validate() error {
 	if c.Server.Port < 1 || c.Server.Port > 65535 {
 		add("server.port %d is out of range", c.Server.Port)
 	}
-	for _, n := range c.Identity.nicks() {
+	validateIdentity(c.Identity, add)
+	c.validateOther(add)
+	c.validateChat(add)
+	return errors.Join(errs...)
+}
+
+func validateIdentity(id Identity, add func(string, ...any)) {
+	for _, n := range id.nicks() {
 		if !validNick(n) {
 			add("invalid nick %q", n)
 		}
 	}
-	if c.Identity.Username == "" || strings.ContainsAny(c.Identity.Username, " @!\r\n\x00") {
-		add("invalid identity.username %q", c.Identity.Username)
+	if id.Username == "" || strings.ContainsAny(id.Username, " @!\r\n\x00") {
+		add("invalid identity.username %q", id.Username)
 	}
-	if c.Identity.Realname == "" || strings.ContainsAny(c.Identity.Realname, "\r\n\x00") {
-		add("invalid identity.realname %q", c.Identity.Realname)
+	if id.Realname == "" || strings.ContainsAny(id.Realname, "\r\n\x00") {
+		add("invalid identity.realname %q", id.Realname)
 	}
+}
+
+// validateOther checks the [channel], [bot], [privacy], [flood], [control]
+// and [log] sections.
+func (c *Config) validateOther(add func(string, ...any)) {
 	if !validChannel(c.Channel.Name) {
 		add("invalid channel.name %q (must start with #, &, ! or +)", c.Channel.Name)
 	}
@@ -215,8 +227,6 @@ func (c *Config) Validate() error {
 	if !slices.Contains([]string{"text", "json"}, c.Log.Format) {
 		add("log.format must be text or json")
 	}
-	c.validateChat(add)
-	return errors.Join(errs...)
 }
 
 func (c *Config) warnings(path string, fileSecrets bool) []string {
