@@ -145,21 +145,11 @@ make dev-run      # bot against the dev server
 
 ## Backlog
 
-Status as of 2026-12-14: the repository is public on GitHub.
-`make check` passes, golangci-lint included (78.0% statement coverage;
-`cmd/` and `internal/irctest` have no tests of their own). The SonarQube
-Cloud project `juusolatva_irc-bot` exists and uses automatic analysis, with
-no open issues. CI is in `.github/` (see below).
-The items below follow the maintainer's other repositories; metrics-proxy is
-the Go one to copy from. Items marked **(manual)** need the maintainer: they
-happen in a web UI or need credentials. Remove an item once done.
-
-### Code and config
-
-- [ ] **Fuzz tests** (optional, metrics-proxy runs them weekly): good targets
-  are the IRC message parser and `privacy.Scrubber` `Clean`/`Redact`
-  (for example: nothing that contains an identity term or an IP address gets
-  through `Clean`).
+Status as of 2026-12-14: the repository is public on GitHub. `make check`
+passes, golangci-lint included (78.0% statement coverage; `cmd/` and
+`internal/irctest` have no tests of their own). SonarQube Cloud analysis
+runs in CI and the project has no open issues. Pull requests get reviews
+from CodeScene, Sourcery and Gemini Code Assist.
 
 ### CI (`.github/`)
 
@@ -169,35 +159,28 @@ What runs, so changes keep it consistent:
   `go mod verify`, `go vet`, `go test -race` with coverage),
   `golangci-lint`, `govulncheck`, and `sonarqube`, which scans with the
   coverage from the `stable` run and is skipped with a warning when
-  `SONAR_TOKEN` isn't available. Runs on pushes to main, pull requests,
-  weekly and by hand. golangci-lint and govulncheck versions are pinned by
-  hand; Dependabot doesn't update them. Tests must keep running without real
-  IRC or LLM servers: CI logs on GitHub must not contain real endpoints.
+  `SONAR_TOKEN` isn't available (fork pull requests). Runs on pushes to
+  main, pull requests, weekly and by hand. golangci-lint and govulncheck
+  versions are pinned by hand; Dependabot doesn't update them. Tests must
+  keep running without real IRC or LLM servers: CI logs on GitHub must not
+  contain real endpoints.
 - `workflows/osv-scanner.yml`: OSV-Scanner on pushes, pull requests and
   weekly. Results go to GitHub code scanning; fork pull requests can't
   upload, but their scan still fails on findings.
 - `dependabot.yml`: Go modules and actions, weekly, 7-day cooldown.
 - `sonar-project.properties`: `internal/irctest` counts as test code.
 
-Remaining:
+Left out on purpose; don't add them without asking:
 
-- [ ] **`.codescene/code-health-rules.json`** (llm-bench has one to start
-  from).
+- a CodeScene rules file (`.codescene/code-health-rules.json`): the default
+  rules are used unless one really has to change;
+- required status checks in the `main` ruleset, which only blocks deleting
+  the branch and force pushes.
 
-### Services (manual)
+### Later
 
-- [ ] **SonarQube Cloud:** turn automatic analysis off first (a CI scan
-  fails while it is on), then add `SONAR_TOKEN` as both a repository secret
-  and a Dependabot secret. Until then the CI `sonarqube` job skips the scan
-  with a warning.
-- [ ] **CodeScene:** add the repository as a project in CodeScene Cloud.
-- [ ] **Gemini Code Assist** and **Sourcery:** enable both GitHub apps for
-  this repository (if they are installed for selected repositories only, add
-  `irc-bot`). Check that their plans cover private repositories.
-- [ ] **Branch protection** on `main` once CI runs: require both test jobs,
-  golangci-lint, govulncheck, "SonarCloud Code Analysis" (the quality gate
-  SonarQube Cloud reports after a scan), the OSV-Scanner PR scan and
-  "Guard OSV result files". Don't require the CI job "SonarQube Cloud": it
-  passes without scanning when `SONAR_TOKEN` is unavailable.
-- [ ] **Status badges** in README.md once the workflows and SonarQube project
-  exist (private-repository badges may need a token).
+- [ ] **Fuzz tests** (metrics-proxy runs them weekly): good targets are the
+  IRC message parser and `privacy.Scrubber` `Clean`/`Redact` (for example:
+  nothing that contains an identity term or an IP address gets through
+  `Clean`).
+- [ ] **Status badges** in README.md.
