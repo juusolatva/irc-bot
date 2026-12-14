@@ -270,6 +270,22 @@ func TestKickRejoin(t *testing.T) {
 	conn.Expect("JOIN !ABCDEkahvi avain")
 }
 
+func TestNoRejoinAfterShutdown(t *testing.T) {
+	srv := irctest.NewServer(t)
+	b := New(testConfig(srv.Port()), slog.New(slog.DiscardHandler))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_ = b.Run(ctx)
+
+	b.scheduleRejoin()
+	b.mu.Lock()
+	timer := b.rejoinTimer
+	b.mu.Unlock()
+	if timer != nil {
+		t.Error("rejoin scheduled after shutdown")
+	}
+}
+
 func TestJoinWaitsForInvisible(t *testing.T) {
 	srv := irctest.NewServer(t)
 	startBot(t, testConfig(srv.Port()))

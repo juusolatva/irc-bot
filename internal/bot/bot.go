@@ -47,7 +47,7 @@ type Bot struct {
 	dropped    atomic.Int64
 
 	mu          sync.Mutex
-	ctx         context.Context
+	stopped     bool // shutting down; no more rejoins
 	joined      bool
 	joinPending bool // join once the server confirms user mode +i
 	// fullChannel is the channel's name as the server reports it in our own
@@ -128,7 +128,6 @@ func nonDefault(v, def string) string {
 // Run connects and serves until ctx is cancelled.
 func (b *Bot) Run(ctx context.Context) error {
 	b.mu.Lock()
-	b.ctx = ctx
 	b.started = time.Now()
 	b.mu.Unlock()
 
@@ -139,18 +138,28 @@ func (b *Bot) Run(ctx context.Context) error {
 		b.dispatch(ctx)
 	}()
 
+	// No rejoins once shutdown starts, even while the client is still
+	// sending QUIT.
+	cancelStop := context.AfterFunc(ctx, b.stopRejoins)
 	err := b.client.Run(ctx, b.cfg.Bot.QuitMessage)
+	cancelStop()
+	b.stopRejoins()
 
-	b.mu.Lock()
-	if b.rejoinTimer != nil {
-		b.rejoinTimer.Stop()
-	}
-	b.mu.Unlock()
 	wg.Wait()
 	if errors.Is(err, context.Canceled) {
 		return nil
 	}
 	return err
+}
+
+// stopRejoins cancels a pending rejoin and prevents new ones.
+func (b *Bot) stopRejoins() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.stopped = true
+	if b.rejoinTimer != nil {
+		b.rejoinTimer.Stop()
+	}
 }
 
 func (b *Bot) dispatch(ctx context.Context) {
@@ -383,7 +392,7 @@ func (b *Bot) join() {
 func (b *Bot) scheduleRejoin() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.rejoinTimer != nil || (b.ctx != nil && b.ctx.Err() != nil) {
+	if b.rejoinTimer != nil || b.stopped {
 		return
 	}
 	b.rejoinTimer = time.AfterFunc(b.cfg.Channel.RejoinDelay, func() {
