@@ -180,18 +180,7 @@ func (s *Server) handle(ctx context.Context, req Request) Response {
 	case "status":
 		return result(s.ctl.Status())
 	case "say":
-		if req.Text == "" {
-			return Response{Error: "say needs text"}
-		}
-		s.log.Info("say requested via control socket")
-		sent, err := s.ctl.Say(req.Text)
-		if err != nil {
-			if errors.Is(err, bot.ErrListenOnly) {
-				return Response{Error: "listen-only mode is on; nothing was sent (would have said: " + sent + ")"}
-			}
-			return Response{Error: err.Error()}
-		}
-		return result(map[string]string{"sent": sent})
+		return s.say(req.Text)
 	case "listen_only":
 		if req.Value == nil {
 			return Response{Error: "listen_only needs a boolean value"}
@@ -219,6 +208,23 @@ func (s *Server) handle(ctx context.Context, req Request) Response {
 	default:
 		return Response{Error: "unknown command " + req.Cmd}
 	}
+}
+
+// say handles the say command. The text goes through the bot's Say, which
+// applies the privacy filter.
+func (s *Server) say(text string) Response {
+	if text == "" {
+		return Response{Error: "say needs text"}
+	}
+	s.log.Info("say requested via control socket")
+	sent, err := s.ctl.Say(text)
+	if errors.Is(err, bot.ErrListenOnly) {
+		return Response{Error: "listen-only mode is on; nothing was sent (would have said: " + sent + ")"}
+	}
+	if err != nil {
+		return Response{Error: err.Error()}
+	}
+	return result(map[string]string{"sent": sent})
 }
 
 func result(v any) Response {
