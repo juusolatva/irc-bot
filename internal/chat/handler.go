@@ -241,22 +241,7 @@ func (h *Handler) startReply(ctx context.Context, trigger Trigger, r bot.Respond
 // reply prepares and sends one reply. parent is the bot's context, used to
 // start a queued follow-up reply; ctx is cancelled to abandon this reply.
 func (h *Handler) reply(parent, ctx context.Context, trigger Trigger, r bot.Responder) {
-	defer func() {
-		// Check before releasing our own context below, which cancels it.
-		abandoned := ctx.Err() != nil
-		h.mu.Lock()
-		defer h.mu.Unlock()
-		h.busy = false
-		if h.cancel != nil {
-			h.cancel()
-			h.cancel = nil
-		}
-		queued := h.queuedSeq > h.seenSeq
-		h.queuedSeq = 0
-		if queued && !abandoned && parent.Err() == nil && h.settings.Enabled {
-			h.startReply(parent, TriggerWakeWord, r)
-		}
-	}()
+	defer h.finishReply(parent, ctx, r)
 
 	h.mu.Lock()
 	s := h.settings
@@ -278,16 +263,8 @@ func (h *Handler) reply(parent, ctx context.Context, trigger Trigger, r bot.Resp
 	}
 	h.mu.Unlock()
 
-	if s.Judge && (trigger == TriggerRandom || trigger == TriggerQuestion) {
-		res, err := client.Complete(ctx, JudgeMessages(PromptFrom(s), lines))
-		if err != nil {
-			h.recordError(err)
-			return
-		}
-		if !JudgeSaysYes(res.Text) {
-			h.log.Info("judge decided not to reply")
-			return
-		}
+	if s.Judge && (trigger == TriggerRandom || trigger == TriggerQuestion) && !h.judgeApproves(ctx, client, s, lines) {
+		return
 	}
 
 	res, text, err := h.generate(ctx, client, s, ReplyMessages(PromptFrom(s), lines, trigger))
@@ -295,17 +272,7 @@ func (h *Handler) reply(parent, ctx context.Context, trigger Trigger, r bot.Resp
 		h.recordError(err)
 		return
 	}
-
-	h.mu.Lock()
-	h.stats.lastBackend = res.Backend
-	h.stats.lastLatency = res.Elapsed
-	if text == "" {
-		h.stats.declined++
-	} else {
-		h.stats.generated++
-	}
-	h.mu.Unlock()
-
+	h.recordGenerated(res, text)
 	if text == "" {
 		h.log.Info("model chose not to reply", "backend", res.Backend)
 		return
@@ -319,8 +286,60 @@ func (h *Handler) reply(parent, ctx context.Context, trigger Trigger, r bot.Resp
 			return
 		}
 	}
+	h.send(r, text)
+}
 
-	_, err = r.Say(text)
+// finishReply ends a reply started by startReply, and starts a follow-up
+// reply if a wake word arrived after the lines this reply was based on.
+func (h *Handler) finishReply(parent, ctx context.Context, r bot.Responder) {
+	// Check before releasing our own context below, which cancels it.
+	abandoned := ctx.Err() != nil
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.busy = false
+	if h.cancel != nil {
+		h.cancel()
+		h.cancel = nil
+	}
+	queued := h.queuedSeq > h.seenSeq
+	h.queuedSeq = 0
+	if queued && !abandoned && parent.Err() == nil && h.settings.Enabled {
+		h.startReply(parent, TriggerWakeWord, r)
+	}
+}
+
+// judgeApproves asks the model whether replying to lines is a good idea.
+// Errors count as no.
+func (h *Handler) judgeApproves(ctx context.Context, client *llm.Client, s config.Chat, lines []Line) bool {
+	res, err := client.Complete(ctx, JudgeMessages(PromptFrom(s), lines))
+	if err != nil {
+		h.recordError(err)
+		return false
+	}
+	if !JudgeSaysYes(res.Text) {
+		h.log.Info("judge decided not to reply")
+		return false
+	}
+	return true
+}
+
+// recordGenerated updates the statistics after the model has answered;
+// an empty text means it declined to reply.
+func (h *Handler) recordGenerated(res llm.Result, text string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.stats.lastBackend = res.Backend
+	h.stats.lastLatency = res.Elapsed
+	if text == "" {
+		h.stats.declined++
+	} else {
+		h.stats.generated++
+	}
+}
+
+// send says the reply on the channel and records the outcome.
+func (h *Handler) send(r bot.Responder, text string) {
+	_, err := r.Say(text)
 	switch {
 	case err == nil, errors.Is(err, bot.ErrListenOnly):
 		// In listen-only mode the reply counts as sent, so the pacing seen
