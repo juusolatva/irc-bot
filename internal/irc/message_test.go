@@ -7,15 +7,17 @@ import (
 	"testing"
 )
 
+type parseTest struct {
+	name    string
+	line    string
+	prefix  string
+	command string
+	params  []string
+	tags    map[string]string // checked only if set
+}
+
 func TestParse(t *testing.T) {
-	tests := []struct {
-		name    string
-		line    string
-		prefix  string
-		command string
-		params  []string
-		tags    map[string]string
-	}{
+	tests := []parseTest{
 		{
 			name:    "ping",
 			line:    "PING :irc.example.net\r\n",
@@ -73,24 +75,27 @@ func TestParse(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			m, err := Parse(tt.line)
-			if err != nil {
-				t.Fatalf("Parse(%q) error: %v", tt.line, err)
-			}
-			if m.Prefix != tt.prefix {
-				t.Errorf("prefix = %q, want %q", m.Prefix, tt.prefix)
-			}
-			if m.Command != tt.command {
-				t.Errorf("command = %q, want %q", m.Command, tt.command)
-			}
-			if !reflect.DeepEqual(m.Params, tt.params) {
-				t.Errorf("params = %q, want %q", m.Params, tt.params)
-			}
-			if tt.tags != nil && !reflect.DeepEqual(m.Tags, tt.tags) {
-				t.Errorf("tags = %v, want %v", m.Tags, tt.tags)
-			}
-		})
+		t.Run(tt.name, func(t *testing.T) { checkParse(t, tt) })
+	}
+}
+
+func checkParse(t *testing.T, tt parseTest) {
+	t.Helper()
+	m, err := Parse(tt.line)
+	if err != nil {
+		t.Fatalf("Parse(%q) error: %v", tt.line, err)
+	}
+	if m.Prefix != tt.prefix {
+		t.Errorf("prefix = %q, want %q", m.Prefix, tt.prefix)
+	}
+	if m.Command != tt.command {
+		t.Errorf("command = %q, want %q", m.Command, tt.command)
+	}
+	if !reflect.DeepEqual(m.Params, tt.params) {
+		t.Errorf("params = %q, want %q", m.Params, tt.params)
+	}
+	if tt.tags != nil && !reflect.DeepEqual(m.Tags, tt.tags) {
+		t.Errorf("tags = %v, want %v", m.Tags, tt.tags)
 	}
 }
 
