@@ -149,7 +149,7 @@ Status as of 2026-12-14: the code is in a private GitHub repository.
 `make check` passes, golangci-lint included (78.0% statement coverage;
 `cmd/` and `internal/irctest` have no tests of their own). The SonarQube
 Cloud project `juusolatva_irc-bot` exists and uses automatic analysis, with
-no open issues. There is no CI yet.
+no open issues. CI is in `.github/` (see below).
 The items below follow the maintainer's other repositories; metrics-proxy is
 the Go one to copy from. Items marked **(manual)** need the maintainer: they
 happen in a web UI or need credentials. Remove an item once done.
@@ -163,48 +163,39 @@ happen in a web UI or need credentials. Remove an item once done.
 
 ### CI (`.github/`)
 
-- [ ] **`workflows/ci.yml`**, based on metrics-proxy's:
-  - a `test` job with a Go matrix (`go-version-file: go.mod` and `stable`):
-    `gofmt -s` check, `go mod verify`, `go vet`,
-    `go test -race -covermode=atomic -coverprofile=coverage.out ./...`;
-  - the SonarQube Cloud scan in the `stable` run, skipped for fork and
-    Dependabot pull requests (no `SONAR_TOKEN` there), with `fetch-depth: 0`;
-  - `golangci-lint` and `govulncheck` jobs (versions pinned by hand; Dependabot
-    doesn't update them);
-  - `push` to main, `pull_request`, a weekly `schedule` and
-    `workflow_dispatch`; cancel superseded pull request runs only.
-  - Pin actions to commit SHAs (use the newest pins in the other
-    repositories, e.g. `sonarqube-scan-action` v8.5.1), use
-    `permissions: contents: read` and `persist-credentials: false`.
-  - Tests must keep running without real IRC or LLM servers: CI logs on
-    GitHub must not contain real endpoints.
-- [ ] **`workflows/osv-scanner.yml`**, copied from img-tagger (reusable
-  `osv-scanner-reusable.yml` / `-pr.yml` workflows, `-r ./`). Uploading SARIF
-  to code scanning in a private repository may need GitHub Code Security;
-  check that, and if it isn't available set `upload-sarif: false` so the job
-  still fails on findings.
-- [ ] **`dependabot.yml`**, copied from metrics-proxy: `gomod` and
-  `github-actions`, weekly, 7-day cooldown, actions grouped.
-- [ ] **`sonar-project.properties`**: `sonar.organization=juusolatva`,
-  `sonar.projectKey=juusolatva_irc-bot`, `sonar.sources=.`, `sonar.tests=.`,
-  `sonar.test.inclusions=**/*_test.go,internal/irctest/**`,
-  `sonar.exclusions=**/*_test.go,internal/irctest/**,dev/**,dist/**`,
-  `sonar.go.coverage.reportPaths=coverage.out`. `internal/irctest` is a test
-  helper; without this it counts as uncovered production code.
+What runs, so changes keep it consistent:
+
+- `workflows/ci.yml`: `test` (Go from `go.mod` and `stable`: `gofmt -s`,
+  `go mod verify`, `go vet`, `go test -race` with coverage),
+  `golangci-lint`, `govulncheck`, and `sonarqube`, which scans with the
+  coverage from the `stable` run and is skipped with a warning when
+  `SONAR_TOKEN` isn't available. Runs on pushes to main, pull requests,
+  weekly and by hand. golangci-lint and govulncheck versions are pinned by
+  hand; Dependabot doesn't update them. Tests must keep running without real
+  IRC or LLM servers: CI logs on GitHub must not contain real endpoints.
+- `workflows/osv-scanner.yml`: OSV-Scanner on pushes, pull requests and
+  weekly. The repository has no GitHub Code Security, so SARIF isn't uploaded
+  to code scanning (`upload-sarif: false`); the scan still fails on findings.
+- `dependabot.yml`: Go modules and actions, weekly, 7-day cooldown.
+- `sonar-project.properties`: `internal/irctest` counts as test code.
+
+Remaining:
+
 - [ ] **`.codescene/code-health-rules.json`** (llm-bench has one to start
   from).
 
 ### Services (manual)
 
-- [ ] **SonarQube Cloud:** the project exists and runs automatic analysis.
-  When the CI scan lands, turn automatic analysis off (a CI scan fails while
-  it is on), and add `SONAR_TOKEN` as both a repository secret and a
-  Dependabot secret.
+- [ ] **SonarQube Cloud:** turn automatic analysis off first (a CI scan
+  fails while it is on), then add `SONAR_TOKEN` as both a repository secret
+  and a Dependabot secret. Until then the CI `sonarqube` job skips the scan
+  with a warning.
 - [ ] **CodeScene:** add the repository as a project in CodeScene Cloud.
 - [ ] **Gemini Code Assist** and **Sourcery:** enable both GitHub apps for
   this repository (if they are installed for selected repositories only, add
   `irc-bot`). Check that their plans cover private repositories.
-- [ ] **Branch protection** on `main` once CI runs: require the test,
-  golangci-lint, govulncheck, OSV-Scanner and SonarQube checks.
+- [ ] **Branch protection** on `main` once CI runs: require both test jobs,
+  golangci-lint, govulncheck, SonarQube Cloud, the OSV-Scanner PR scan and
+  "Guard OSV result files".
 - [ ] **Status badges** in README.md once the workflows and SonarQube project
   exist (private-repository badges may need a token).
