@@ -38,11 +38,14 @@ type Controller interface {
 	Status() Status
 	Say(text string) (string, error)
 	SetListenOnly(on bool)
-	// SetChatEnabled turns the chatbot's replies on or off.
-	SetChatEnabled(on bool) error
+	// SetChatEnabled turns the chatbot's replies on or off. ctx limits
+	// background work the change starts, such as a model warm-up. The
+	// server passes the context given to Serve, so that work ends on
+	// shutdown, not when the request is done.
+	SetChatEnabled(ctx context.Context, on bool) error
 	// Reload re-reads the configuration file and applies the settings that
-	// can change without reconnecting.
-	Reload() error
+	// can change without reconnecting. ctx is used as for SetChatEnabled.
+	Reload(ctx context.Context) error
 	// SystemPrompt returns the system prompt the chatbot currently sends to
 	// the model.
 	SystemPrompt() string
@@ -164,7 +167,7 @@ func (s *Server) serveConn(ctx context.Context, conn net.Conn) {
 		if err := json.Unmarshal(sc.Bytes(), &req); err != nil {
 			resp = Response{Error: "invalid JSON request"}
 		} else {
-			resp = s.handle(req)
+			resp = s.handle(ctx, req)
 		}
 		if err := enc.Encode(resp); err != nil {
 			return
@@ -172,7 +175,7 @@ func (s *Server) serveConn(ctx context.Context, conn net.Conn) {
 	}
 }
 
-func (s *Server) handle(req Request) Response {
+func (s *Server) handle(ctx context.Context, req Request) Response {
 	switch req.Cmd {
 	case "status":
 		return result(s.ctl.Status())
@@ -199,13 +202,13 @@ func (s *Server) handle(req Request) Response {
 		if req.Value == nil {
 			return Response{Error: "chat needs a boolean value"}
 		}
-		if err := s.ctl.SetChatEnabled(*req.Value); err != nil {
+		if err := s.ctl.SetChatEnabled(ctx, *req.Value); err != nil {
 			return Response{Error: err.Error()}
 		}
 		return result(map[string]bool{"chat": *req.Value})
 	case "reload":
 		s.log.Info("reload requested via control socket")
-		if err := s.ctl.Reload(); err != nil {
+		if err := s.ctl.Reload(ctx); err != nil {
 			return Response{Error: err.Error()}
 		}
 		return result(map[string]bool{"reloaded": true})

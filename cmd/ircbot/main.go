@@ -46,7 +46,6 @@ func run(configPath string) error {
 	a.chat = chat.New(cfg.Chat, cfg.LLM, log.With("component", "chat"))
 	a.bot = bot.New(cfg, log, bot.LogHandler{Log: log.With("component", "channel")}, a.chat)
 
-	a.ctx = ctx
 	a.chat.WarmUp(ctx)
 	go a.reloadOnSIGHUP(ctx)
 
@@ -77,7 +76,6 @@ func run(configPath string) error {
 // app ties the bot and the chatbot together for the control interface.
 type app struct {
 	path string
-	ctx  context.Context // cancelled on shutdown; ends warm-ups
 	log  *slog.Logger
 	bot  *bot.Bot
 	chat *chat.Handler
@@ -97,7 +95,7 @@ func (a *app) Say(text string) (string, error) { return a.bot.Say(text) }
 
 func (a *app) SetListenOnly(on bool) { a.bot.SetListenOnly(on) }
 
-func (a *app) SetChatEnabled(on bool) error {
+func (a *app) SetChatEnabled(ctx context.Context, on bool) error {
 	a.mu.Lock()
 	noBackends := len(a.cfg.LLM.Backends) == 0
 	a.mu.Unlock()
@@ -106,7 +104,7 @@ func (a *app) SetChatEnabled(on bool) error {
 	}
 	a.chat.SetEnabled(on)
 	if on {
-		a.chat.WarmUp(a.ctx)
+		a.chat.WarmUp(ctx)
 	}
 	return nil
 }
@@ -114,7 +112,7 @@ func (a *app) SetChatEnabled(on bool) error {
 // Reload re-reads the config file and applies the [chat] and [llm]
 // sections (including the persona and instructions). Other sections need a restart,
 // which would also mean reconnecting to IRC.
-func (a *app) Reload() error {
+func (a *app) Reload(ctx context.Context) error {
 	cfg, warnings, err := config.Load(a.path)
 	if err != nil {
 		a.log.Error("reload failed; keeping the current settings", "err", err)
@@ -130,7 +128,7 @@ func (a *app) Reload() error {
 	a.mu.Unlock()
 
 	a.chat.Reconfigure(cfg.Chat, cfg.LLM)
-	a.chat.WarmUp(a.ctx)
+	a.chat.WarmUp(ctx)
 	a.log.Info("reloaded chat and llm settings", "chat", cfg.Chat.Enabled, "model", a.chat.Status().Model)
 
 	for name, pair := range map[string][2]any{
@@ -156,7 +154,7 @@ func (a *app) reloadOnSIGHUP(ctx context.Context) {
 			return
 		case <-hup:
 			a.log.Info("SIGHUP received, reloading")
-			_ = a.Reload()
+			_ = a.Reload(ctx)
 		}
 	}
 }

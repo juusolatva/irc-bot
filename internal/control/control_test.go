@@ -35,7 +35,7 @@ func (f *fakeBot) Status() Status {
 	}
 }
 
-func (f *fakeBot) SetChatEnabled(on bool) error {
+func (f *fakeBot) SetChatEnabled(_ context.Context, on bool) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if on && f.chatErr != nil {
@@ -45,7 +45,7 @@ func (f *fakeBot) SetChatEnabled(on bool) error {
 	return nil
 }
 
-func (f *fakeBot) Reload() error {
+func (f *fakeBot) Reload(context.Context) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.reloads++
