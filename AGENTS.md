@@ -145,7 +145,7 @@ make dev-run      # bot against the dev server
 
 ## Backlog
 
-Status as of 2026-12-14: the code is in a private GitHub repository.
+Status as of 2026-12-14: the repository is public on GitHub.
 `make check` passes, golangci-lint included (78.0% statement coverage;
 `cmd/` and `internal/irctest` have no tests of their own). The SonarQube
 Cloud project `juusolatva_irc-bot` exists and uses automatic analysis, with
@@ -174,8 +174,8 @@ What runs, so changes keep it consistent:
   hand; Dependabot doesn't update them. Tests must keep running without real
   IRC or LLM servers: CI logs on GitHub must not contain real endpoints.
 - `workflows/osv-scanner.yml`: OSV-Scanner on pushes, pull requests and
-  weekly. The repository has no GitHub Code Security, so SARIF isn't uploaded
-  to code scanning (`upload-sarif: false`); the scan still fails on findings.
+  weekly. Results go to GitHub code scanning; fork pull requests can't
+  upload, but their scan still fails on findings.
 - `dependabot.yml`: Go modules and actions, weekly, 7-day cooldown.
 - `sonar-project.properties`: `internal/irctest` counts as test code.
 
