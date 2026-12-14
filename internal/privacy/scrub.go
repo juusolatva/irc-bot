@@ -87,16 +87,9 @@ func (s *Scrubber) Clean(text string, members []string) Result {
 
 	folded := irc.FoldCase(text)
 
-	s.mu.RLock()
-	for kind, terms := range s.identity {
-		for _, term := range terms {
-			if containsTerm(folded, term) {
-				s.mu.RUnlock()
-				return Result{Dropped: true, Reason: "identity:" + kind}
-			}
-		}
+	if kind, found := s.findIdentity(folded); found {
+		return Result{Dropped: true, Reason: "identity:" + kind}
 	}
-	s.mu.RUnlock()
 
 	if containsIP(text) {
 		return Result{Dropped: true, Reason: "ip-address"}
@@ -105,6 +98,27 @@ func (s *Scrubber) Clean(text string, members []string) Result {
 	if s.memberPolicy == PolicyOff {
 		return Result{Text: text}
 	}
+	return s.cleanMembers(text, folded, members)
+}
+
+// findIdentity reports whether the case-folded text contains an identity
+// term, and of which kind.
+func (s *Scrubber) findIdentity(folded string) (string, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for kind, terms := range s.identity {
+		for _, term := range terms {
+			if containsTerm(folded, term) {
+				return kind, true
+			}
+		}
+	}
+	return "", false
+}
+
+// cleanMembers applies the member nick policy (drop or redact) to text;
+// folded is its case-folded form.
+func (s *Scrubber) cleanMembers(text, folded string, members []string) Result {
 	changed := false
 	for _, nick := range members {
 		if len(nick) < s.minNickLen {
