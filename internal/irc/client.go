@@ -308,7 +308,7 @@ func (c *Client) session(ctx context.Context, quitMessage string) (registered bo
 
 func (c *Client) register() error {
 	if c.cfg.Password != "" {
-		if err := c.writeNow(NewMessage("PASS", c.cfg.Password)); err != nil {
+		if err := c.writePassword(); err != nil {
 			return err
 		}
 	}
@@ -588,17 +588,31 @@ func (c *Client) writeNow(m *Message) error {
 	return c.writeLine(line)
 }
 
+// writePassword sends PASS with the server password. Unlike writeNow it
+// logs only a fixed placeholder, so the password never reaches the log, not
+// even at debug level.
+func (c *Client) writePassword() error {
+	line, err := NewMessage("PASS", c.cfg.Password).Encode()
+	if err != nil {
+		return err
+	}
+	c.log.Debug(">>", "line", "PASS <redacted>")
+	return c.writeConn(line)
+}
+
+// writeLine logs line at debug level and sends it.
 func (c *Client) writeLine(line string) error {
+	c.log.Debug(">>", "line", line)
+	return c.writeConn(line)
+}
+
+// writeConn sends line without logging it.
+func (c *Client) writeConn(line string) error {
 	c.mu.Lock()
 	conn := c.conn
 	c.mu.Unlock()
 	if conn == nil {
 		return ErrNotConnected
-	}
-	if strings.HasPrefix(line, "PASS ") {
-		c.log.Debug(">>", "line", "PASS <redacted>")
-	} else {
-		c.log.Debug(">>", "line", line)
 	}
 	c.wmu.Lock()
 	defer c.wmu.Unlock()

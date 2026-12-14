@@ -202,6 +202,33 @@ func (w *syncBuffer) String() string {
 	return w.b.String()
 }
 
+func TestClientNeverLogsPassword(t *testing.T) {
+	srv := irctest.NewServer(t)
+	cfg := testConfig(srv.Port())
+	password := "salasana-" + t.Name()
+	cfg.Password = password
+	logs := &syncBuffer{}
+	cfg.Logger = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	startClient(t, cfg, &recorder{})
+
+	// The server gets the password; the debug log shows the line redacted
+	// and the other registration lines as they are.
+	conn := srv.Accept()
+	conn.ExpectExact("PASS " + password)
+	conn.Expect("USER")
+	irctest.WaitFor(t, func() bool { return strings.Contains(logs.String(), "USER tb") })
+
+	got := logs.String()
+	if strings.Contains(got, password) {
+		t.Errorf("password in the log:\n%s", got)
+	}
+	for _, want := range []string{"PASS <redacted>", "NICK testbot"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("log lacks %q:\n%s", want, got)
+		}
+	}
+}
+
 func TestClientWarnsAboutShortNicklen(t *testing.T) {
 	for _, tt := range []struct {
 		nicklen string
