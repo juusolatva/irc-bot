@@ -1,4 +1,4 @@
-.PHONY: build dist test check fmt dev-server dev-server-stop dev-run clean
+.PHONY: build dist test cover lint check fmt dev-server dev-server-stop dev-run clean
 
 build:
 	go build -o bin/ ./cmd/...
@@ -6,14 +6,23 @@ build:
 test:
 	go test -race ./...
 
+# Writes coverage.out (the format SonarQube reads) and prints the total.
+cover:
+	go test -race -covermode=atomic -coverprofile=coverage.out ./...
+	go tool cover -func=coverage.out | tail -n 1
+
+# Needs golangci-lint v2 (https://golangci-lint.run); settings in .golangci.yml.
+lint:
+	golangci-lint run ./...
+
 # Everything that should pass before committing.
-check:
-	@test -z "$$(gofmt -l .)" || (echo "gofmt needed:"; gofmt -l .; exit 1)
+check: lint
+	@test -z "$$(gofmt -s -l .)" || (echo "gofmt -s needed:"; gofmt -s -l .; exit 1)
 	go vet ./...
 	go test -race ./...
 
 fmt:
-	gofmt -w .
+	gofmt -s -w .
 
 dev-server:
 	docker compose -f dev/docker-compose.yml up -d
@@ -39,4 +48,4 @@ dist:
 	@echo "built $(DIST).tar.gz"
 
 clean:
-	rm -rf bin/ dist/
+	rm -rf bin/ dist/ coverage.out

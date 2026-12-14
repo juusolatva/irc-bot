@@ -10,3 +10,6 @@
 
 # Logs
 *.log
+
+# Test coverage (make cover)
+/coverage.out

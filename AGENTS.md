@@ -88,15 +88,20 @@ contrib/           systemd user unit
 
 ```sh
 make build        # bin/ircbot, bin/ircbotctl
-make check        # gofmt check, go vet, go test -race ./...  (run before committing)
+make check        # golangci-lint, gofmt -s check, go vet, go test -race ./...  (run before committing)
 make test         # tests with the race detector
+make lint         # golangci-lint v2 (.golangci.yml: standard linters, gocognit at 15, bodyclose)
+make cover        # tests with coverage.out (the SonarQube format) and the total
 make dev-server   # local Ergo IRC server on 127.0.0.1:6667
 make dev-run      # bot against the dev server
 ```
 
 ## Conventions
 
-- **Formatting:** standard `gofmt`.
+- **Formatting:** `gofmt -s`.
+- **Complexity:** keep functions, tests included, at a cognitive complexity
+  of 15 or less. `gocognit` in `make lint` enforces it locally and mirrors
+  SonarQube's go:S3776; split a function rather than raising the limit.
 - **Logging:** `log/slog` with key-value pairs. Use `component` to tag
   subsystems.
 - **Errors:** sentinel errors where callers branch on them (`bot.ErrFiltered`,
@@ -140,30 +145,17 @@ make dev-run      # bot against the dev server
 
 ## Backlog
 
-Status as of 2026-12-12: the code is in a private GitHub repository and
-`make check` passes (77.4% statement coverage; `cmd/` and `internal/irctest`
-have no tests of their own), but there is no CI, linter or review tooling.
+Status as of 2026-12-14: the code is in a private GitHub repository.
+`make check` passes, golangci-lint included (78.0% statement coverage;
+`cmd/` and `internal/irctest` have no tests of their own). The SonarQube
+Cloud project `juusolatva_irc-bot` exists and uses automatic analysis, with
+no open issues. There is no CI yet.
 The items below follow the maintainer's other repositories; metrics-proxy is
 the Go one to copy from. Items marked **(manual)** need the maintainer: they
 happen in a web UI or need credentials. Remove an item once done.
 
 ### Code and config
 
-- [ ] **golangci-lint.** Copy metrics-proxy's `.golangci.yml` (standard
-  linters plus `gocognit` at 15, which mirrors SonarQube's cognitive
-  complexity rule go:S3776, and `bodyclose`). With it, golangci-lint v2.15.0
-  currently reports 13 issues:
-  - `gocognit` (11): `config.validateChat` (53), `TestClientTLSVerify` (29),
-    `irc.Client.handleInternal` (24), `chat.Handler.reply` (22),
-    `config.Validate` (20), `TestCommands` (19), `config.loadChat` (18),
-    `privacy.Scrubber.Clean` (18), `irc.Client.readLoop` (17), `TestParse`
-    (17), `control.Server.handle` (16). SonarQube will flag the same
-    functions. Split them in separate commits; `Scrubber.Clean` is a privacy
-    filter, so its tests must keep showing what is blocked and what passes.
-  - `ineffassign` in `internal/bot/bot_test.go:360` and staticcheck QF1001
-    (De Morgan) in `internal/chat/handler_test.go:307`.
-- [ ] **Makefile.** Add `lint` (golangci-lint) and `cover` targets, use
-  `gofmt -s` in `check` to match CI, and add `lint` to `check`.
 - [ ] **Fuzz tests** (optional, metrics-proxy runs them weekly): good targets
   are the IRC message parser and `privacy.Scrubber` `Clean`/`Redact`
   (for example: nothing that contains an identity term or an IP address gets
@@ -194,8 +186,7 @@ happen in a web UI or need credentials. Remove an item once done.
 - [ ] **`dependabot.yml`**, copied from metrics-proxy: `gomod` and
   `github-actions`, weekly, 7-day cooldown, actions grouped.
 - [ ] **`sonar-project.properties`**: `sonar.organization=juusolatva`,
-  `sonar.projectKey=juusolatva_irc-bot` (check the key once the project
-  exists), `sonar.sources=.`, `sonar.tests=.`,
+  `sonar.projectKey=juusolatva_irc-bot`, `sonar.sources=.`, `sonar.tests=.`,
   `sonar.test.inclusions=**/*_test.go,internal/irctest/**`,
   `sonar.exclusions=**/*_test.go,internal/irctest/**,dev/**,dist/**`,
   `sonar.go.coverage.reportPaths=coverage.out`. `internal/irctest` is a test
@@ -205,10 +196,10 @@ happen in a web UI or need credentials. Remove an item once done.
 
 ### Services (manual)
 
-- [ ] **SonarQube Cloud:** create the project in the `juusolatva`
-  organization (none exists yet), turn off automatic analysis (CI does the
-  analysis), and add `SONAR_TOKEN` as both a repository secret and a
-  Dependabot secret. Check that the plan covers a private repository.
+- [ ] **SonarQube Cloud:** the project exists and runs automatic analysis.
+  When the CI scan lands, turn automatic analysis off (a CI scan fails while
+  it is on), and add `SONAR_TOKEN` as both a repository secret and a
+  Dependabot secret.
 - [ ] **CodeScene:** add the repository as a project in CodeScene Cloud.
 - [ ] **Gemini Code Assist** and **Sourcery:** enable both GitHub apps for
   this repository (if they are installed for selected repositories only, add

@@ -55,10 +55,13 @@ unguessable, and don't run `identd` on the host.
 ## Build and test
 
 Requires Go 1.27.5 or newer (see go.mod). Linux is the supported platform.
+`make check` and `make lint` also need
+[golangci-lint](https://golangci-lint.run) v2.
 
 ```sh
 make build        # bin/ircbot and bin/ircbotctl
-make check        # gofmt, go vet, tests with the race detector
+make check        # golangci-lint, gofmt -s, go vet, tests with the race detector
+make cover        # tests with a coverage report (coverage.out)
 ```
 
 ## Configure and run
