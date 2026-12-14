@@ -158,9 +158,9 @@ What runs, so changes keep it consistent:
 - `workflows/ci.yml`: `test` (Go from `go.mod` and `stable`: `gofmt -s`,
   `go mod verify`, `go vet`, `go test -race` with coverage),
   `golangci-lint`, `govulncheck`, and `sonarqube`, which scans with the
-  coverage from the `stable` run and is skipped with a warning when
-  `SONAR_TOKEN` isn't available (fork pull requests). Runs on pushes to
-  main, pull requests, weekly and by hand. golangci-lint and govulncheck
+  coverage from the `stable` run and is skipped with a warning whenever
+  `SONAR_TOKEN` is unavailable: on fork pull requests, or if the secret is
+  unset. Runs on pushes to main, pull requests, weekly and by hand. golangci-lint and govulncheck
   versions are pinned by hand; Dependabot doesn't update them. Tests must
   keep running without real IRC or LLM servers: CI logs on GitHub must not
   contain real endpoints.
@@ -173,9 +173,9 @@ What runs, so changes keep it consistent:
 Left out on purpose; don't add them without asking:
 
 - a CodeScene rules file (`.codescene/code-health-rules.json`): the default
-  rules are used unless one really has to change;
-- required status checks in the `main` ruleset, which only blocks deleting
-  the branch and force pushes.
+  rules are used unless a rule really needs changing;
+- required status checks: the `main` ruleset only blocks deleting the branch
+  and force pushes.
 
 ### Later
 
