@@ -136,15 +136,12 @@ func defaultChat() Chat {
 // loadChat finishes the [llm] and [chat] sections after decoding: applies
 // the API key from the environment and loads the persona file.
 func (c *Config) loadChat(configPath string) error {
-	if key := os.Getenv(EnvLLMAPIKey); key != "" {
-		for i := range c.LLM.Backends {
-			if c.LLM.Backends[i].APIKey == "" {
-				c.LLM.Backends[i].APIKey = key
-			}
-		}
-	}
+	key := os.Getenv(EnvLLMAPIKey)
 	for i := range c.LLM.Backends {
 		b := &c.LLM.Backends[i]
+		if b.APIKey == "" {
+			b.APIKey = key
+		}
 		b.BaseURL = strings.TrimRight(b.BaseURL, "/")
 		if b.Name == "" {
 			if u, err := url.Parse(b.BaseURL); err == nil {
@@ -161,6 +158,12 @@ func (c *Config) loadChat(configPath string) error {
 	if c.Chat.Persona != "" {
 		return errors.New("set either chat.persona or chat.persona_file, not both")
 	}
+	return c.loadPersonaFile(configPath)
+}
+
+// loadPersonaFile reads chat.persona_file, relative to the config file's
+// directory, into chat.persona.
+func (c *Config) loadPersonaFile(configPath string) error {
 	path := c.Chat.PersonaFile
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(filepath.Dir(configPath), path)
