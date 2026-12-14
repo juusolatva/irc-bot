@@ -124,50 +124,72 @@ func TestCommands(t *testing.T) {
 	fb := &fakeBot{listenOnly: true}
 	path := startServer(t, fb)
 
-	resp, err := Call(path, Request{Cmd: "status"})
-	if err != nil {
-		t.Fatal(err)
+	// The steps run in order on one bot; later ones depend on the state
+	// earlier ones leave behind.
+	steps := []struct {
+		name   string
+		before func()
+		req    Request
+		ok     func(*Response) bool
+	}{
+		{name: "status", req: Request{Cmd: "status"}, ok: func(resp *Response) bool {
+			var st Status
+			return resp.OK && json.Unmarshal(resp.Result, &st) == nil &&
+				st.Bot.Channel == "#test" && st.Bot.ListenOnly && st.Chat != nil
+		}},
+		{name: "say in listen-only", req: Request{Cmd: "say", Text: "moi"}, ok: func(resp *Response) bool {
+			return !resp.OK && strings.Contains(resp.Error, "listen-only")
+		}},
+		{name: "listen_only off", req: Request{Cmd: "listen_only", Value: boolPtr(false)}, ok: func(resp *Response) bool {
+			return resp.OK
+		}},
+		{name: "say", req: Request{Cmd: "say", Text: "moi"}, ok: func(resp *Response) bool {
+			return resp.OK && string(resp.Result) == `{"sent":"moi"}`
+		}},
+		{name: "chat on", req: Request{Cmd: "chat", Value: boolPtr(true)}, ok: func(resp *Response) bool {
+			return resp.OK && fb.Status().Chat.Enabled
+		}},
+		{
+			name: "chat on error is passed through",
+			before: func() {
+				fb.mu.Lock()
+				fb.chatErr = errors.New("no backend")
+				fb.mu.Unlock()
+			},
+			req: Request{Cmd: "chat", Value: boolPtr(true)},
+			ok:  func(resp *Response) bool { return !resp.OK && resp.Error == "no backend" },
+		},
+		{name: "reload", req: Request{Cmd: "reload"}, ok: func(resp *Response) bool {
+			fb.mu.Lock()
+			defer fb.mu.Unlock()
+			return resp.OK && fb.reloads == 1
+		}},
+		{name: "prompt", req: Request{Cmd: "prompt"}, ok: func(resp *Response) bool {
+			return resp.OK && string(resp.Result) == `{"prompt":"Olet merirosvo."}`
+		}},
 	}
-	var st Status
-	if !resp.OK || json.Unmarshal(resp.Result, &st) != nil || st.Bot.Channel != "#test" || !st.Bot.ListenOnly || st.Chat == nil {
-		t.Errorf("status response = %+v", resp)
+	for _, step := range steps {
+		if step.before != nil {
+			step.before()
+		}
+		resp, err := Call(path, step.req)
+		if err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		if !step.ok(resp) {
+			t.Errorf("%s: response = %+v", step.name, resp)
+		}
 	}
+}
 
-	resp, _ = Call(path, Request{Cmd: "say", Text: "moi"})
-	if resp.OK || !strings.Contains(resp.Error, "listen-only") {
-		t.Errorf("say in listen-only = %+v", resp)
-	}
-
-	resp, _ = Call(path, Request{Cmd: "listen_only", Value: boolPtr(false)})
-	if !resp.OK {
-		t.Errorf("listen_only = %+v", resp)
-	}
-
-	resp, _ = Call(path, Request{Cmd: "say", Text: "moi"})
-	if !resp.OK || string(resp.Result) != `{"sent":"moi"}` {
-		t.Errorf("say = %+v", resp)
-	}
-
-	resp, _ = Call(path, Request{Cmd: "chat", Value: boolPtr(true)})
-	if !resp.OK || !fb.Status().Chat.Enabled {
-		t.Errorf("chat on = %+v", resp)
-	}
-	fb.chatErr = errors.New("no backend")
-	if resp, _ = Call(path, Request{Cmd: "chat", Value: boolPtr(true)}); resp.OK || resp.Error != "no backend" {
-		t.Errorf("chat on error not passed through: %+v", resp)
-	}
-	resp, _ = Call(path, Request{Cmd: "reload"})
-	if !resp.OK || fb.reloads != 1 {
-		t.Errorf("reload = %+v", resp)
-	}
-
-	resp, _ = Call(path, Request{Cmd: "prompt"})
-	if !resp.OK || string(resp.Result) != `{"prompt":"Olet merirosvo."}` {
-		t.Errorf("prompt = %+v", resp)
-	}
-
+func TestInvalidCommands(t *testing.T) {
+	path := startServer(t, &fakeBot{})
 	for _, req := range []Request{{Cmd: "nope"}, {}, {Cmd: "say"}, {Cmd: "listen_only"}, {Cmd: "chat"}} {
-		if resp, _ := Call(path, req); resp.OK {
+		resp, err := Call(path, req)
+		if err != nil {
+			t.Fatalf("request %+v: %v", req, err)
+		}
+		if resp.OK {
 			t.Errorf("request %+v succeeded, want error", req)
 		}
 	}
