@@ -361,51 +361,13 @@ func (c *Client) handleInternal(m *Message) error {
 	case "PING":
 		return c.writeNow(&Message{Command: "PONG", Params: m.Params})
 	case "001": // RPL_WELCOME
-		c.mu.Lock()
-		c.registered = true
-		c.nick = m.Param(0)
-		c.server = m.Prefix
-		c.mu.Unlock()
-		c.log.Info("registered", "server", m.Prefix)
-		return c.requestInvisible()
+		return c.handleWelcome(m)
 	case "221": // RPL_UMODEIS: <nick> <modes>
-		c.mu.Lock()
-		c.umodes = make(map[byte]bool)
-		c.mu.Unlock()
-		c.applyUserModes(m.Param(1))
-		if !c.Invisible() {
-			c.log.Error("server reports user mode without +i; the bot is visible to wildcard WHOIS and WHO",
-				"modes", m.Param(1))
-		}
+		c.handleUserModeIs(m)
 	case "MODE":
-		if !c.IsMe(m.Param(0)) {
-			break
-		}
-		was := c.Invisible()
-		c.applyUserModes(m.Param(1))
-		if was && !c.Invisible() {
-			c.log.Warn("user mode +i was removed, setting it again")
-			// If this can't be queued, the session ends; the reconnect
-			// registers with +i again.
-			return c.Send(NewMessage("MODE", c.Nick(), "+i"))
-		}
+		return c.handleMode(m)
 	case "005": // RPL_ISUPPORT
-		// Params: <nick> <token>... :are supported by this server
-		if len(m.Params) < 3 {
-			break
-		}
-		c.mu.Lock()
-		for _, p := range m.Params[1 : len(m.Params)-1] {
-			k, v, _ := strings.Cut(p, "=")
-			c.isupport[strings.ToUpper(k)] = v
-			if strings.EqualFold(k, "NICKLEN") {
-				if n, err := strconv.Atoi(v); err == nil && len(c.cfg.Nick) > n {
-					c.log.Warn("the configured nick is longer than this server allows; it may be cut short or refused",
-						"nicklen", n, "length", len(c.cfg.Nick))
-				}
-			}
-		}
-		c.mu.Unlock()
+		c.handleISupport(m)
 	case "NICK":
 		if c.IsMe(m.Source().Nick) {
 			c.mu.Lock()
@@ -413,18 +375,91 @@ func (c *Client) handleInternal(m *Message) error {
 			c.mu.Unlock()
 		}
 	case "432", "433", "436", "437": // nick unusable
-		if !c.Registered() {
-			next := c.nextNick()
-			c.log.Info("nick unavailable, trying another", "code", m.Command)
-			c.mu.Lock()
-			c.nick = next
-			c.mu.Unlock()
-			return c.writeNow(NewMessage("NICK", next))
-		}
+		return c.handleNickUnusable(m)
 	case "ERROR":
 		c.log.Warn("server closed connection", "reason", m.Trailing())
 	}
 	return nil
+}
+
+func (c *Client) handleWelcome(m *Message) error {
+	c.mu.Lock()
+	c.registered = true
+	c.nick = m.Param(0)
+	c.server = m.Prefix
+	c.mu.Unlock()
+	c.log.Info("registered", "server", m.Prefix)
+	return c.requestInvisible()
+}
+
+// handleUserModeIs handles RPL_UMODEIS, the reply to a user mode query,
+// which lists all of the bot's user modes.
+func (c *Client) handleUserModeIs(m *Message) {
+	c.mu.Lock()
+	c.umodes = make(map[byte]bool)
+	c.mu.Unlock()
+	c.applyUserModes(m.Param(1))
+	if !c.Invisible() {
+		c.log.Error("server reports user mode without +i; the bot is visible to wildcard WHOIS and WHO",
+			"modes", m.Param(1))
+	}
+}
+
+// handleMode tracks changes to the bot's own user modes and sets +i again
+// if it is removed. Channel mode changes are left to handlers.
+func (c *Client) handleMode(m *Message) error {
+	if !c.IsMe(m.Param(0)) {
+		return nil
+	}
+	was := c.Invisible()
+	c.applyUserModes(m.Param(1))
+	if was && !c.Invisible() {
+		c.log.Warn("user mode +i was removed, setting it again")
+		// If this can't be queued, the session ends; the reconnect
+		// registers with +i again.
+		return c.Send(NewMessage("MODE", c.Nick(), "+i"))
+	}
+	return nil
+}
+
+// handleISupport records the server's RPL_ISUPPORT tokens.
+// Params: <nick> <token>... :are supported by this server
+func (c *Client) handleISupport(m *Message) {
+	if len(m.Params) < 3 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, p := range m.Params[1 : len(m.Params)-1] {
+		k, v, _ := strings.Cut(p, "=")
+		c.isupport[strings.ToUpper(k)] = v
+		if strings.EqualFold(k, "NICKLEN") {
+			c.checkNickLen(v)
+		}
+	}
+}
+
+// checkNickLen warns if the configured nick is longer than the server's
+// NICKLEN.
+func (c *Client) checkNickLen(v string) {
+	if n, err := strconv.Atoi(v); err == nil && len(c.cfg.Nick) > n {
+		c.log.Warn("the configured nick is longer than this server allows; it may be cut short or refused",
+			"nicklen", n, "length", len(c.cfg.Nick))
+	}
+}
+
+// handleNickUnusable tries the next nick when the server refuses one
+// during registration.
+func (c *Client) handleNickUnusable(m *Message) error {
+	if c.Registered() {
+		return nil
+	}
+	next := c.nextNick()
+	c.log.Info("nick unavailable, trying another", "code", m.Command)
+	c.mu.Lock()
+	c.nick = next
+	c.mu.Unlock()
+	return c.writeNow(NewMessage("NICK", next))
 }
 
 // requestInvisible asks for user mode +i and then queries the user modes.
