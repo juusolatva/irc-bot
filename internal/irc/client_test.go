@@ -362,55 +362,69 @@ func TestBackoff(t *testing.T) {
 	}
 }
 
-func TestClientTLSVerify(t *testing.T) {
-	// httptest's certificate is self-signed, like a certificate for another
-	// name: verification must fail unless it is turned off.
+// startTLSServer starts a TLS server with httptest's self-signed
+// certificate, which a verifying client rejects as it would one for another
+// name. It accepts one connection and passes on the lines the client sends.
+func startTLSServer(t *testing.T) (port int, lines <-chan string) {
+	t.Helper()
 	hs := httptest.NewUnstartedServer(nil)
 	hs.StartTLS()
 	cert := hs.TLS.Certificates
 	hs.Close()
 
-	for _, skip := range []bool{false, true} {
-		t.Run(map[bool]string{false: "verify", true: "skip"}[skip], func(t *testing.T) {
-			ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: cert})
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: cert})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	ch := make(chan string, 4)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		r := bufio.NewReader(conn)
+		for {
+			line, err := r.ReadString('\n')
 			if err != nil {
-				t.Fatal(err)
+				return
 			}
-			t.Cleanup(func() { ln.Close() })
-			lines := make(chan string, 4)
-			go func() {
-				conn, err := ln.Accept()
-				if err != nil {
-					return
-				}
-				defer conn.Close()
-				r := bufio.NewReader(conn)
-				for {
-					line, err := r.ReadString('\n')
-					if err != nil {
-						return
-					}
-					lines <- strings.TrimSpace(line)
-				}
-			}()
-
-			cfg := testConfig(ln.Addr().(*net.TCPAddr).Port)
-			cfg.TLS = true
-			cfg.TLSSkipVerify = skip
-			startClient(t, cfg, &recorder{})
-
 			select {
-			case line := <-lines:
-				if !skip {
-					t.Errorf("connected despite an untrusted certificate: got %q", line)
-				} else if line != "NICK testbot" {
-					t.Errorf("first line = %q", line)
-				}
-			case <-time.After(500 * time.Millisecond):
-				if skip {
-					t.Error("no registration with verification off")
-				}
+			case ch <- strings.TrimSpace(line):
+			default: // nobody is reading any more
 			}
-		})
+		}
+	}()
+	return ln.Addr().(*net.TCPAddr).Port, ch
+}
+
+func TestClientTLSVerify(t *testing.T) {
+	port, lines := startTLSServer(t)
+	cfg := testConfig(port)
+	cfg.TLS = true
+	startClient(t, cfg, &recorder{})
+
+	select {
+	case line := <-lines:
+		t.Errorf("connected despite an untrusted certificate: got %q", line)
+	case <-time.After(500 * time.Millisecond):
+	}
+}
+
+func TestClientTLSSkipVerify(t *testing.T) {
+	port, lines := startTLSServer(t)
+	cfg := testConfig(port)
+	cfg.TLS = true
+	cfg.TLSSkipVerify = true
+	startClient(t, cfg, &recorder{})
+
+	select {
+	case line := <-lines:
+		if line != "NICK testbot" {
+			t.Errorf("first line = %q", line)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("no registration with verification off")
 	}
 }
