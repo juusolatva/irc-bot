@@ -180,24 +180,21 @@ func (c *Config) loadChat(configPath string) error {
 }
 
 func (c *Config) validateChat(add func(string, ...any)) {
-	l, ch := c.LLM, c.Chat
-	if ch.Enabled && len(l.Backends) == 0 {
+	if c.Chat.Enabled && len(c.LLM.Backends) == 0 {
 		add("chat.enabled needs at least one [[llm.backend]]")
 	}
+	validateLLM(c.LLM, add)
+	validateChances(c.Chat, add)
+	validateScripts(c.Chat.AllowedScripts, add)
+	validateChatLimits(c.Chat, add)
+	nicks := c.Identity.nicks()
+	validateWakeWords(c.Chat.WakeWords, nicks, add)
+	validatePromptTexts(c.Chat, nicks, add)
+}
+
+func validateLLM(l LLM, add func(string, ...any)) {
 	for i, b := range l.Backends {
-		u, err := url.Parse(b.BaseURL)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			add("llm.backend[%d].base_url %q must be an http(s) URL", i, b.BaseURL)
-		}
-		if b.Model == "" {
-			add("llm.backend[%d].model is required", i)
-		}
-		if strings.ContainsAny(b.ReasoningEffort, " \t\r\n") {
-			add("llm.backend[%d].reasoning_effort is invalid", i)
-		}
-		if b.TTL != 0 && b.TTL < time.Second {
-			add("llm.backend[%d].ttl must be 0 (not sent) or at least 1s", i)
-		}
+		validateBackend(i, b, add)
 	}
 	if l.Timeout <= 0 {
 		add("llm.timeout must be positive")
@@ -211,7 +208,25 @@ func (c *Config) validateChat(add func(string, ...any)) {
 	if l.ReasoningMaxTokens < l.MaxTokens {
 		add("llm.reasoning_max_tokens must be at least llm.max_tokens")
 	}
+}
 
+func validateBackend(i int, b LLMBackend, add func(string, ...any)) {
+	u, err := url.Parse(b.BaseURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		add("llm.backend[%d].base_url %q must be an http(s) URL", i, b.BaseURL)
+	}
+	if b.Model == "" {
+		add("llm.backend[%d].model is required", i)
+	}
+	if strings.ContainsAny(b.ReasoningEffort, " \t\r\n") {
+		add("llm.backend[%d].reasoning_effort is invalid", i)
+	}
+	if b.TTL != 0 && b.TTL < time.Second {
+		add("llm.backend[%d].ttl must be 0 (not sent) or at least 1s", i)
+	}
+}
+
+func validateChances(ch Chat, add func(string, ...any)) {
 	for name, p := range map[string]float64{
 		"reply_chance": ch.ReplyChance, "question_chance": ch.QuestionChance,
 		"wake_word_chance": ch.WakeWordChance, "follow_up_chance": ch.FollowUpChance,
@@ -220,29 +235,20 @@ func (c *Config) validateChat(add func(string, ...any)) {
 			add("chat.%s must be between 0 and 1", name)
 		}
 	}
-	nicks := append([]string{c.Identity.Nick}, c.Identity.AltNicks...)
-	for _, w := range ch.WakeWords {
-		w = strings.ToLower(strings.TrimSpace(w))
-		if len([]rune(w)) < 2 {
-			add("chat.wake_words entry %q is too short", w)
-			continue
-		}
-		// People use the wake word openly; it must not give away the nick.
-		for _, n := range nicks {
-			n = strings.ToLower(n)
-			if n != "" && (strings.Contains(n, w) || strings.Contains(w, n)) {
-				add("chat.wake_words entry %q overlaps the nick %q and would reveal it; choose an unrelated nick or wake word", w, n)
-			}
-		}
-	}
-	if len(ch.AllowedScripts) == 0 {
+}
+
+func validateScripts(scripts []string, add func(string, ...any)) {
+	if len(scripts) == 0 {
 		add("chat.allowed_scripts needs at least one script, e.g. [\"Latin\"]")
 	}
-	for _, name := range ch.AllowedScripts {
+	for _, name := range scripts {
 		if unicode.Scripts[name] == nil {
 			add("chat.allowed_scripts entry %q is not a Unicode script name (e.g. \"Latin\", \"Cyrillic\")", name)
 		}
 	}
+}
+
+func validateChatLimits(ch Chat, add func(string, ...any)) {
 	if ch.MaxRepliesPerHour < 1 {
 		add("chat.max_replies_per_hour must be at least 1")
 	}
@@ -258,11 +264,33 @@ func (c *Config) validateChat(add func(string, ...any)) {
 	if ch.MaxReplyChars < 20 {
 		add("chat.max_reply_chars must be at least 20")
 	}
+}
+
+// validateWakeWords checks the wake words. People use them openly, so they
+// must not give away the nick.
+func validateWakeWords(words, nicks []string, add func(string, ...any)) {
+	for _, w := range words {
+		w = strings.ToLower(strings.TrimSpace(w))
+		if len([]rune(w)) < 2 {
+			add("chat.wake_words entry %q is too short", w)
+			continue
+		}
+		for _, n := range nicks {
+			n = strings.ToLower(n)
+			if n != "" && (strings.Contains(n, w) || strings.Contains(w, n)) {
+				add("chat.wake_words entry %q overlaps the nick %q and would reveal it; choose an unrelated nick or wake word", w, n)
+			}
+		}
+	}
+}
+
+// validatePromptTexts checks the persona and instructions. The prompt must
+// never tell the model its own nick.
+func validatePromptTexts(ch Chat, nicks []string, add func(string, ...any)) {
 	for name, text := range map[string]string{"persona": ch.Persona, "instructions": ch.Instructions} {
 		if len(text) > maxPromptTextBytes {
 			add("chat.%s is larger than %d bytes", name, maxPromptTextBytes)
 		}
-		// The prompt must never tell the model its own nick.
 		lower := strings.ToLower(text)
 		for _, n := range nicks {
 			n = strings.ToLower(n)

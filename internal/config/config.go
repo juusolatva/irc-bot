@@ -177,7 +177,7 @@ func (c *Config) Validate() error {
 	if c.Server.Port < 1 || c.Server.Port > 65535 {
 		add("server.port %d is out of range", c.Server.Port)
 	}
-	for _, n := range append([]string{c.Identity.Nick}, c.Identity.AltNicks...) {
+	for _, n := range c.Identity.nicks() {
 		if !validNick(n) {
 			add("invalid nick %q", n)
 		}
@@ -259,4 +259,9 @@ func validChannel(name string) bool {
 		return false
 	}
 	return !strings.ContainsAny(name, " ,\x07\r\n\x00")
+}
+
+// nicks returns the configured nick followed by the alternative nicks.
+func (id Identity) nicks() []string {
+	return append([]string{id.Nick}, id.AltNicks...)
 }
