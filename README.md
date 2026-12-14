@@ -220,3 +220,7 @@ per-backend options help:
 - A GUI connecting to the control socket, with live events streamed from the
   bot.
 - Warming up the model when the bot joins the channel.
+
+## License
+
+[MIT](LICENSE)
