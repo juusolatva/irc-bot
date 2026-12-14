@@ -160,10 +160,10 @@ What runs, so changes keep it consistent:
   `golangci-lint`, `govulncheck`, and `sonarqube`, which scans with the
   coverage from the `stable` run and is skipped with a warning whenever
   `SONAR_TOKEN` is unavailable: on fork pull requests, or if the secret is
-  unset. Runs on pushes to main, pull requests, weekly and by hand. golangci-lint and govulncheck
-  versions are pinned by hand; Dependabot doesn't update them. Tests must
-  keep running without real IRC or LLM servers: CI logs on GitHub must not
-  contain real endpoints.
+  unset. Runs on pushes to main, pull requests, weekly and by hand.
+  golangci-lint and govulncheck versions are pinned by hand; Dependabot
+  doesn't update them. Tests must keep running without real IRC or LLM
+  servers: CI logs on GitHub must not contain real endpoints.
 - `workflows/osv-scanner.yml`: OSV-Scanner on pushes, pull requests and
   weekly. Results go to GitHub code scanning; fork pull requests can't
   upload, but their scan still fails on findings.
