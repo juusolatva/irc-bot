@@ -40,7 +40,7 @@ func TestSplitText(t *testing.T) {
 		}
 	}
 	if got := strings.Join(chunks, " "); got != strings.TrimSpace(text) {
-		t.Errorf("rejoined text differs")
+		t.Errorf("rejoined text = %q, want %q", got, strings.TrimSpace(text))
 	}
 }
 

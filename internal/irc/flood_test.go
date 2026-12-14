@@ -29,7 +29,7 @@ func TestLimiter(t *testing.T) {
 			t.Fatalf("after idle, line %d delayed by %v", i, d)
 		}
 	}
-	if d := l.reserve(); d == 0 {
+	if l.reserve() == 0 {
 		t.Fatal("bucket exceeded burst after idle")
 	}
 }
