@@ -279,10 +279,9 @@ func TestSetChatEnabledNeedsBackend(t *testing.T) {
 
 func TestReloadOnSIGHUP(t *testing.T) {
 	// Keeps SIGHUP from ending the test process if it arrives before
-	// reloadOnSIGHUP has registered for it.
-	guard := make(chan os.Signal, 1)
-	signal.Notify(guard, syscall.SIGHUP)
-	defer signal.Stop(guard)
+	// reloadOnSIGHUP has registered for it or after it has returned. There is
+	// no signal.Stop on purpose: the last signal can arrive after this test.
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGHUP)
 
 	path := configPath(t)
 	writeConfig(t, path, 1, backend)
