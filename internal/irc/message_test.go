@@ -172,6 +172,13 @@ func TestEncodeRejectsInjection(t *testing.T) {
 	}
 }
 
+func TestEncodeRejectsBadPrefix(t *testing.T) {
+	m := &Message{Prefix: "a b", Command: "PING"}
+	if _, err := m.Encode(); !errors.Is(err, ErrInvalidMessage) {
+		t.Errorf("err = %v, want ErrInvalidMessage", err)
+	}
+}
+
 func TestEncodeTooLong(t *testing.T) {
 	_, err := NewMessage("PRIVMSG", "#chan", strings.Repeat("a", 600)).Encode()
 	if !errors.Is(err, ErrLineTooLong) {
@@ -197,5 +204,29 @@ func TestRoundTrip(t *testing.T) {
 		if got != line {
 			t.Errorf("round trip %q -> %q", line, got)
 		}
+	}
+}
+
+func TestParseTagValues(t *testing.T) {
+	m, err := Parse(`@a=x\:y\sz\\;;b=1\r\n\q;c PING`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"a": `x;y z\`, "b": "1\r\nq", "c": ""}
+	if !reflect.DeepEqual(m.Tags, want) {
+		t.Errorf("tags = %q, want %q", m.Tags, want)
+	}
+}
+
+func TestMessageAccessors(t *testing.T) {
+	m := &Message{Prefix: "Pekka!p@h.example.test", Command: "KICK", Params: []string{"#chan", "joku"}}
+	if src := m.Source(); src.Nick != "Pekka" || src.User != "p" || src.Host != "h.example.test" {
+		t.Errorf("source = %+v", src)
+	}
+	if m.Param(1) != "joku" || m.Param(2) != "" || m.Param(-1) != "" {
+		t.Errorf("params = %q, %q, %q", m.Param(1), m.Param(2), m.Param(-1))
+	}
+	if m.Trailing() != "joku" || (&Message{Command: "PING"}).Trailing() != "" {
+		t.Error("wrong trailing parameter")
 	}
 }

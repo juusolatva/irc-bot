@@ -500,3 +500,41 @@ func TestOtherBangChannelIsNotOurs(t *testing.T) {
 		t.Errorf("messages = %+v", msgs)
 	}
 }
+
+func TestOtherChannelsDontAffectState(t *testing.T) {
+	b, conn, rec := setup(t, nil)
+	conn.Send(
+		":Matti!m@h JOIN #other",
+		":irc.test 353 kahvibot = #other :Matti Teppo",
+		":kahvibot!~tbuser@h PART #other",
+		":Pekka!p@h PRIVMSG !ABCDEkahvi :moi",
+	)
+	rec.waitKind(t, EventMessage, 1)
+	if got := b.MemberNicks(); !reflect.DeepEqual(got, []string{"Pekka", "liisa_"}) {
+		t.Errorf("members = %q", got)
+	}
+	if !b.Status().Joined {
+		t.Error("parting another channel marked the bot as not joined")
+	}
+}
+
+func TestForcedPart(t *testing.T) {
+	b, conn, rec := setup(t, nil)
+	conn.Send(":kahvibot!~tbuser@h PART !ABCDEkahvi")
+	rec.waitKind(t, EventLeft, 1)
+	if st := b.Status(); st.Joined || st.Members != 0 {
+		t.Errorf("status after part = %+v", st)
+	}
+	// Unlike after a kick, the bot stays out.
+	conn.ExpectNothing(200 * time.Millisecond)
+}
+
+func TestFullEventQueueDropsEvents(t *testing.T) {
+	b := New(testConfig(1), slog.New(slog.DiscardHandler)) // not running: nothing reads events
+	for range eventQueueSize + 2 {
+		b.emit(EventMessage, "moi")
+	}
+	if got := b.Status().DroppedEvents; got != 2 {
+		t.Errorf("dropped = %d, want 2", got)
+	}
+}

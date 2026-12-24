@@ -4,9 +4,11 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"errors"
 	"log/slog"
 	"net"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -470,5 +472,77 @@ func TestClientTLSSkipVerify(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Error("no registration with verification off")
+	}
+}
+
+func TestConfigDefaults(t *testing.T) {
+	var cfg Config
+	cfg.setDefaults()
+	if cfg.Logger == nil {
+		t.Error("no default logger")
+	}
+	cfg.Logger = nil // checked above
+	want := Config{
+		ConnectTimeout: 30 * time.Second,
+		PingInterval:   2 * time.Minute,
+		PingTimeout:    time.Minute,
+		ReconnectMin:   15 * time.Second,
+		ReconnectMax:   10 * time.Minute,
+		FloodBurst:     4,
+		FloodInterval:  2 * time.Second,
+	}
+	if !reflect.DeepEqual(cfg, want) {
+		t.Errorf("defaults = %+v, want %+v", cfg, want)
+	}
+
+	cfg = Config{ReconnectMin: time.Hour}
+	cfg.setDefaults()
+	if cfg.ReconnectMax != time.Hour {
+		t.Errorf("ReconnectMax = %v, want at least ReconnectMin", cfg.ReconnectMax)
+	}
+}
+
+func TestClientFollowsNickChange(t *testing.T) {
+	srv := irctest.NewServer(t)
+	c, _, _ := startClient(t, testConfig(srv.Port()), &recorder{})
+	conn := srv.Accept()
+	conn.Expect("USER")
+	conn.Welcome("testbot")
+
+	// Neither a line that can't be parsed, a late "nick in use" nor another
+	// user's change affects the nick.
+	conn.Send(":garbage", ":irc.test 433 testbot x :Nickname is already in use",
+		":Pekka!p@h NICK Pekka2", "PING :sync")
+	conn.Expect("PONG sync")
+	if c.Nick() != "testbot" {
+		t.Errorf("nick = %q, want testbot", c.Nick())
+	}
+
+	conn.Send(":testbot!t@h NICK uusi")
+	irctest.WaitFor(t, func() bool { return c.Nick() == "uusi" })
+}
+
+func TestClientRejectsUnencodableRegistration(t *testing.T) {
+	for name, mutate := range map[string]func(*Config){
+		"password": func(c *Config) { c.Password = t.Name() + "\r\n" },
+		"nick":     func(c *Config) { c.Nick = "x\r\nQUIT" },
+	} {
+		cfg := testConfig(1)
+		mutate(&cfg)
+		if err := NewClient(cfg, nil).register(); !errors.Is(err, ErrInvalidMessage) {
+			t.Errorf("%s: register = %v, want ErrInvalidMessage", name, err)
+		}
+	}
+}
+
+func TestClientSendQueueFull(t *testing.T) {
+	c := NewClient(testConfig(1), nil)
+	c.sendq = make(chan string, 1) // nothing reads it
+	c.registered = true
+	if err := c.Privmsg("#chan", "eka"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Privmsg("#chan", "toka"); !errors.Is(err, ErrQueueFull) {
+		t.Errorf("err = %v, want ErrQueueFull", err)
 	}
 }

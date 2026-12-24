@@ -136,6 +136,16 @@ make dev-run      # bot against the dev server
 - **Privacy behaviour changes need tests.** Show both what is blocked and
   what still gets through, so false positives are visible.
 
+## CodeScene
+
+If the CodeScene MCP tools are available:
+
+- After changing code, run `code_health_review` on the changed files. If Code
+  Health drops, fix the issues, run the review again, and use
+  `code_health_score` to confirm the result.
+- Before finishing, run `pre_commit_code_health_safeguard` and only stop when
+  it passes.
+
 ## Commits
 
 - Small, focused commits with descriptive messages: say what changed and why.
@@ -145,9 +155,9 @@ make dev-run      # bot against the dev server
 
 ## Backlog
 
-Status as of 2026-12-14: the repository is public on GitHub. `make check`
-passes, golangci-lint included (78.0% statement coverage; `cmd/` and
-`internal/irctest` have no tests of their own). SonarQube Cloud analysis
+Status as of 2026-12-24: the repository is public on GitHub. `make check`
+passes, golangci-lint included (about 94% statement coverage with
+`make cover`; `internal/irctest` has no tests of its own). SonarQube Cloud analysis
 runs in CI and the project has no open issues. Pull requests get reviews
 from CodeScene, Sourcery and Gemini Code Assist.
 

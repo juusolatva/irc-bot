@@ -1,7 +1,10 @@
 package irc
 
 import (
+	"context"
+	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -41,4 +44,25 @@ func TestLimiterDisabled(t *testing.T) {
 			t.Fatalf("disabled limiter delayed by %v", d)
 		}
 	}
+}
+
+func TestLimiterWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) { // fake clock
+		l := NewLimiter(0, time.Hour) // a burst below one is raised to one
+		start := time.Now()
+		for i, want := range []time.Duration{0, time.Hour, 2 * time.Hour} {
+			if err := l.Wait(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if d := time.Since(start); d != want {
+				t.Errorf("line %d sent after %v, want %v", i, d, want)
+			}
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if err := l.Wait(ctx); !errors.Is(err, context.Canceled) {
+			t.Errorf("Wait = %v, want context.Canceled", err)
+		}
+	})
 }

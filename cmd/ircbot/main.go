@@ -23,13 +23,15 @@ func main() {
 	configPath := flag.String("config", "config.toml", "path to the configuration file")
 	flag.Parse()
 
-	if err := run(*configPath); err != nil {
+	if err := run(context.Background(), *configPath); err != nil {
 		fmt.Fprintln(os.Stderr, "ircbot:", err)
 		os.Exit(1)
 	}
 }
 
-func run(configPath string) error {
+// run runs the bot until parent is cancelled or the process gets SIGINT or
+// SIGTERM.
+func run(parent context.Context, configPath string) error {
 	cfg, warnings, err := config.Load(configPath)
 	if err != nil {
 		return err
@@ -39,7 +41,7 @@ func run(configPath string) error {
 		log.Warn("config: " + w)
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	a := &app{path: configPath, cfg: cfg, log: log}

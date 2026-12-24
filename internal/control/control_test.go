@@ -23,6 +23,8 @@ type fakeBot struct {
 	chatOn     bool
 	reloads    int
 	chatErr    error
+	reloadErr  error
+	sayErr     error
 	said       []string
 }
 
@@ -49,7 +51,7 @@ func (f *fakeBot) Reload(context.Context) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.reloads++
-	return nil
+	return f.reloadErr
 }
 
 func (f *fakeBot) SystemPrompt() string { return "Olet merirosvo." }
@@ -59,6 +61,9 @@ func (f *fakeBot) Say(text string) (string, error) {
 	defer f.mu.Unlock()
 	if f.listenOnly {
 		return text, bot.ErrListenOnly
+	}
+	if f.sayErr != nil {
+		return "", f.sayErr
 	}
 	f.said = append(f.said, text)
 	return text, nil
@@ -249,5 +254,74 @@ func TestRefusesNonSocket(t *testing.T) {
 	os.WriteFile(path, nil, 0o600)
 	if _, err := NewServer(path, &fakeBot{}, slog.New(slog.DiscardHandler)).Listen(); err == nil {
 		t.Error("Listen replaced a regular file")
+	}
+}
+
+func TestControllerErrorsArePassedOn(t *testing.T) {
+	path := startServer(t, &fakeBot{sayErr: bot.ErrFiltered, reloadErr: errors.New("bad config")})
+	for want, req := range map[string]Request{
+		bot.ErrFiltered.Error(): {Cmd: "say", Text: "moi"},
+		"bad config":            {Cmd: "reload"},
+	} {
+		resp, err := Call(path, req)
+		if err != nil {
+			t.Fatalf("%s: %v", req.Cmd, err)
+		}
+		if resp.OK || resp.Error != want {
+			t.Errorf("%s: response = %+v, want error %q", req.Cmd, resp, want)
+		}
+	}
+}
+
+func TestListenFailsWithoutUsableDirectory(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dangling := filepath.Join(dir, "dangling")
+	if err := os.Symlink(filepath.Join(dir, "missing"), dangling); err != nil {
+		t.Fatal(err)
+	}
+	for _, parent := range []string{file, dangling} {
+		ln, err := NewServer(filepath.Join(parent, "c.sock"), &fakeBot{}, slog.New(slog.DiscardHandler)).Listen()
+		if err == nil {
+			ln.Close()
+			t.Errorf("Listen succeeded under %s", filepath.Base(parent))
+		}
+	}
+}
+
+func TestServeReportsListenerFailure(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln.Close()
+	s := NewServer(filepath.Join(t.TempDir(), "c.sock"), &fakeBot{}, slog.New(slog.DiscardHandler))
+	if err := s.Serve(context.Background(), ln); !errors.Is(err, net.ErrClosed) {
+		t.Errorf("Serve = %v, want net.ErrClosed", err)
+	}
+}
+
+func TestCallErrors(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c.sock")
+	if _, err := Call(path, Request{Cmd: "status"}); err == nil {
+		t.Error("Call succeeded with nobody listening")
+	}
+
+	// A server that hangs up without answering.
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		if conn, err := ln.Accept(); err == nil {
+			conn.Close()
+		}
+	}()
+	if _, err := Call(path, Request{Cmd: "status"}); err == nil {
+		t.Error("Call succeeded without a response")
 	}
 }

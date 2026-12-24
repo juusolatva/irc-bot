@@ -1,6 +1,8 @@
 package config
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -138,6 +140,10 @@ func TestValidate(t *testing.T) {
 		"key with space":   func(c *Config) { c.Channel.Key = "a b" },
 		"policy":           func(c *Config) { c.Privacy.MemberNickPolicy = "maybe" },
 		"max lines":        func(c *Config) { c.Bot.MaxLines = 0 },
+		"quit crlf":        func(c *Config) { c.Bot.QuitMessage = "x\r\nNICK y" },
+		"flood burst":      func(c *Config) { c.Flood.Burst = 0 },
+		"no socket":        func(c *Config) { c.Control.Socket = "" },
+		"log format":       func(c *Config) { c.Log.Format = "xml" },
 		"log level":        func(c *Config) { c.Log.Level = "loud" },
 		"reasoning tokens": func(c *Config) { c.LLM.ReasoningMaxTokens = c.LLM.MaxTokens - 1 },
 		"no scripts":       func(c *Config) { c.Chat.AllowedScripts = nil },
@@ -167,5 +173,41 @@ func TestDefaultSocketPath(t *testing.T) {
 	t.Setenv("XDG_RUNTIME_DIR", "/run/user/1234")
 	if got := DefaultSocketPath(); got != "/run/user/1234/ircbot/control.sock" {
 		t.Errorf("got %q", got)
+	}
+
+	// Without a runtime directory, users must not share a socket path.
+	t.Setenv("XDG_RUNTIME_DIR", "")
+	t.Setenv("TMPDIR", "/tmp/x")
+	if got, want := DefaultSocketPath(), fmt.Sprintf("/tmp/x/ircbot-%d/control.sock", os.Getuid()); got != want {
+		t.Errorf("fallback = %q, want %q", got, want)
+	}
+}
+
+func TestLoadErrors(t *testing.T) {
+	if _, _, err := Load(filepath.Join(t.TempDir(), "missing.toml")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("missing file: err = %v, want ErrNotExist", err)
+	}
+	_, _, err := Load(writeConfig(t, minimal+"[log]\nlevel = \"loud\"\n", 0o600))
+	if err == nil || !strings.Contains(err.Error(), "log.level") {
+		t.Errorf("invalid value: err = %v, want it to name log.level", err)
+	}
+}
+
+func TestWarnsAboutWeakenedProtection(t *testing.T) {
+	tests := map[string]struct{ from, to, want string }{
+		"no TLS":        {"[identity]", "tls = false\n[identity]", "server.tls is off"},
+		"no TLS verify": {"[identity]", "tls_verify = false\n[identity]", "server.tls_verify is off"},
+		"nick policy":   {"[channel]", "[privacy]\nmember_nick_policy = \"off\"\n[channel]", "member_nick_policy is off"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			_, warnings, err := Load(writeConfig(t, strings.Replace(minimal, tt.from, tt.to, 1), 0o600))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(warnings) != 1 || !strings.Contains(warnings[0], tt.want) {
+				t.Errorf("warnings = %q, want one containing %q", warnings, tt.want)
+			}
+		})
 	}
 }

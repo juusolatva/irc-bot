@@ -69,4 +69,17 @@ func TestSplitTextShort(t *testing.T) {
 	if got := SplitText("   ", 100); len(got) != 0 {
 		t.Errorf("got %q, want none", got)
 	}
+	// A limit smaller than one character is raised instead of looping.
+	if got := SplitText("ääää", 1); strings.Join(got, "") != "ääää" {
+		t.Errorf("tiny limit: got %q", got)
+	}
+}
+
+func TestIsNickChar(t *testing.T) {
+	const allowed = "azAZ09-_[]{}\\|^`"
+	for _, r := range allowed + " !@#:,.~ä\x00" {
+		if got, want := IsNickChar(r), strings.ContainsRune(allowed, r); got != want {
+			t.Errorf("IsNickChar(%q) = %v, want %v", r, got, want)
+		}
+	}
 }

@@ -3,12 +3,16 @@ package chat
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"ircbot/internal/bot"
@@ -374,4 +378,99 @@ func TestHandlerDropsReplyGarbledTwice(t *testing.T) {
 	if st := h.Status(); st.Declined != 1 {
 		t.Errorf("declined = %d, want 1", st.Declined)
 	}
+}
+
+func TestHandlerSendFailures(t *testing.T) {
+	for _, tt := range []struct {
+		err      error
+		filtered int64
+	}{
+		{bot.ErrFiltered, 1},
+		{bot.ErrNotJoined, 0},
+	} {
+		llm := &fakeLLM{answers: []string{"joo"}}
+		h := newTestHandler(t, llm.serve(t), nil)
+		r := &fakeResponder{err: tt.err}
+		h.HandleEvent(context.Background(), ev(bot.EventMessage, "kahvi"), r)
+		irctest.WaitFor(t, func() bool { return r.count() == 1 && !h.Status().Busy })
+		if st := h.Status(); st.Filtered != tt.filtered || st.RepliesLastHour != 0 {
+			t.Errorf("%v: status = %+v, want filtered %d and no reply counted", tt.err, st, tt.filtered)
+		}
+	}
+}
+
+func TestHandlerJudgeErrorMeansNo(t *testing.T) {
+	// Fails the judge's question, but would answer a request for a reply.
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		body, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(body), "KYLLÄ tai EI") {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Write([]byte(`{"choices":[{"message":{"content":"joo"}}]}`))
+	}))
+	defer srv.Close()
+	h := newTestHandler(t, srv.URL, func(c *config.Chat) {
+		c.Judge = true
+		c.ReplyChance = 1
+	})
+	lc := config.Default().LLM
+	lc.RetryAfter = 0 // keep using the backend after the failure
+	lc.Backends = []config.LLMBackend{{Name: "fake", BaseURL: srv.URL, Model: "m"}}
+	h.Reconfigure(h.settings, lc)
+
+	r := &fakeResponder{}
+	h.HandleEvent(context.Background(), ev(bot.EventMessage, "sataa taas"), r)
+	irctest.WaitFor(t, func() bool { return h.Status().LastError != "" && !h.Status().Busy })
+	if n := requests.Load(); n != 1 || r.count() != 0 {
+		t.Errorf("%d requests, said %q; want only the judge request and no reply", n, r.said)
+	}
+}
+
+// Turning chat off while the bot is "typing" drops the finished reply.
+func TestHandlerDisableWhileTyping(t *testing.T) {
+	llm := &fakeLLM{answers: []string{"joo"}}
+	h := newTestHandler(t, llm.serve(t), func(c *config.Chat) {
+		c.MaxDelay = time.Hour
+		c.TypingSpeed = 0.001
+	})
+	r := &fakeResponder{}
+	h.HandleEvent(context.Background(), ev(bot.EventMessage, "kahvi"), r)
+	irctest.WaitFor(t, func() bool { return h.Status().Generated == 1 })
+	h.SetEnabled(false)
+	irctest.WaitFor(t, func() bool { return !h.Status().Busy })
+	if r.count() != 0 {
+		t.Errorf("said %q after chat was turned off", r.said)
+	}
+	if st := h.Status(); st.LastError != "" {
+		t.Errorf("cancelling was recorded as an error: %q", st.LastError)
+	}
+}
+
+func TestHandlerSystemPromptUsesPersona(t *testing.T) {
+	h := newTestHandler(t, "http://127.0.0.1:1/v1", func(c *config.Chat) { c.Persona = "Olet merirosvo." })
+	if got := h.SystemPrompt(); !strings.Contains(got, "Olet merirosvo.") {
+		t.Errorf("prompt lacks the persona:\n%s", got)
+	}
+}
+
+func TestSleepCtx(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) { // fake clock
+		start := time.Now()
+		if err := sleepCtx(t.Context(), time.Minute); err != nil {
+			t.Errorf("sleepCtx = %v", err)
+		}
+		if d := time.Since(start); d != time.Minute {
+			t.Errorf("slept %v, want 1m", d)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		for _, d := range []time.Duration{0, time.Hour} {
+			if err := sleepCtx(ctx, d); !errors.Is(err, context.Canceled) {
+				t.Errorf("sleepCtx(cancelled, %v) = %v, want context.Canceled", d, err)
+			}
+		}
+	})
 }
