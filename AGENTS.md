@@ -145,9 +145,9 @@ make dev-run      # bot against the dev server
 
 ## Backlog
 
-Status as of 2026-12-14: the repository is public on GitHub. `make check`
-passes, golangci-lint included (78.0% statement coverage; `cmd/` and
-`internal/irctest` have no tests of their own). SonarQube Cloud analysis
+Status as of 2026-12-24: the repository is public on GitHub. `make check`
+passes, golangci-lint included (94.5% statement coverage with
+`make cover`; `internal/irctest` has no tests of its own). SonarQube Cloud analysis
 runs in CI and the project has no open issues. Pull requests get reviews
 from CodeScene, Sourcery and Gemini Code Assist.
 

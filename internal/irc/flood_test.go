@@ -1,6 +1,8 @@
 package irc
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
 )
@@ -40,5 +42,23 @@ func TestLimiterDisabled(t *testing.T) {
 		if d := l.reserve(); d != 0 {
 			t.Fatalf("disabled limiter delayed by %v", d)
 		}
+	}
+}
+
+func TestLimiterWait(t *testing.T) {
+	// A burst below one is raised to one.
+	l := NewLimiter(0, 10*time.Millisecond)
+	for range 2 { // at once, then after the interval
+		if err := l.Wait(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	l = NewLimiter(1, time.Hour)
+	l.reserve()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := l.Wait(ctx); !errors.Is(err, context.Canceled) {
+		t.Errorf("Wait = %v, want context.Canceled", err)
 	}
 }

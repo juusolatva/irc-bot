@@ -1,17 +1,22 @@
 package bot
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
+	"os"
+	"os/user"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"ircbot/internal/config"
 	"ircbot/internal/irctest"
+	"ircbot/internal/privacy"
 )
 
 type eventRecorder struct {
@@ -498,5 +503,131 @@ func TestOtherBangChannelIsNotOurs(t *testing.T) {
 	msgs := rec.waitKind(t, EventMessage, 1)
 	if len(msgs) != 1 || msgs[0].Text != "oikea kanava" {
 		t.Errorf("messages = %+v", msgs)
+	}
+}
+
+// systemTerms returns the machine's host name and the login name, without
+// those too short for the privacy filter.
+func systemTerms(t *testing.T) []string {
+	t.Helper()
+	host, err := os.Hostname()
+	if err != nil {
+		t.Skip("no host name:", err)
+	}
+	u, err := user.Current()
+	if err != nil {
+		t.Skip("no current user:", err)
+	}
+	return slices.DeleteFunc([]string{host, u.Username}, func(s string) bool { return len(s) < privacy.MinTermLen })
+}
+
+// The machine's host name and the login name are blocked when
+// protect_system_identity is on, and only then.
+func TestSystemIdentityIsProtected(t *testing.T) {
+	terms := systemTerms(t)
+	// The bot isn't connected, so text that passes the filter fails with
+	// ErrNotJoined.
+	for protect, want := range map[bool]error{true: ErrFiltered, false: ErrNotJoined} {
+		cfg := testConfig(1)
+		cfg.Privacy.ProtectSystemIdentity = protect
+		b := New(cfg, slog.New(slog.DiscardHandler))
+		for i, term := range terms {
+			// Failures give the index, to keep the name out of CI logs.
+			if _, err := b.Say("koneeni on " + term); !errors.Is(err, want) {
+				t.Errorf("protect=%v: term %d: Say = %v, want %v", protect, i, err, want)
+			}
+		}
+		if _, err := b.Say("kahvi on valmista"); !errors.Is(err, ErrNotJoined) {
+			t.Errorf("protect=%v: ordinary text: Say = %v, want ErrNotJoined", protect, err)
+		}
+	}
+}
+
+// If a server or services change the bot's nick, the new one is protected
+// both ways as well.
+func TestForcedNickChangeIsProtected(t *testing.T) {
+	b, conn, rec := setup(t, nil)
+	conn.Send(
+		":kahvibot!~tbuser@h NICK Guest4821",
+		":Pekka!p@h PRIVMSG !ABCDEkahvi :guest4821: mitä kuuluu?",
+	)
+	if msgs := rec.waitKind(t, EventMessage, 1); msgs[0].Text != "mitä kuuluu?" {
+		t.Errorf("message = %q, want the new nick removed", msgs[0].Text)
+	}
+	if _, err := b.Say("olen Guest4821"); !errors.Is(err, ErrFiltered) {
+		t.Errorf("Say(new nick) = %v, want ErrFiltered", err)
+	}
+	if _, err := b.Say("hyvää kuuluu"); err != nil {
+		t.Errorf("ordinary text: Say = %v", err)
+	}
+}
+
+func TestSayRedactsMemberNick(t *testing.T) {
+	b, conn, _ := setup(t, func(c *config.Config) { c.Privacy.MemberNickPolicy = privacy.PolicyRedact })
+	sent, err := b.Say("Pekka on oikeassa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := conn.Expect("PRIVMSG")
+	for _, text := range []string{sent, line} {
+		if strings.Contains(text, "Pekka") || !strings.Contains(text, "on oikeassa") {
+			t.Errorf("text = %q, want only the nick removed", text)
+		}
+	}
+}
+
+func TestOtherChannelsDontAffectState(t *testing.T) {
+	b, conn, rec := setup(t, nil)
+	conn.Send(
+		":Matti!m@h JOIN #other",
+		":irc.test 353 kahvibot = #other :Matti Teppo",
+		":kahvibot!~tbuser@h PART #other",
+		":Pekka!p@h PRIVMSG !ABCDEkahvi :moi",
+	)
+	rec.waitKind(t, EventMessage, 1)
+	if got := b.MemberNicks(); !reflect.DeepEqual(got, []string{"Pekka", "liisa_"}) {
+		t.Errorf("members = %q", got)
+	}
+	if !b.Status().Joined {
+		t.Error("parting another channel marked the bot as not joined")
+	}
+}
+
+func TestForcedPart(t *testing.T) {
+	b, conn, rec := setup(t, nil)
+	conn.Send(":kahvibot!~tbuser@h PART !ABCDEkahvi")
+	rec.waitKind(t, EventLeft, 1)
+	if st := b.Status(); st.Joined || st.Members != 0 {
+		t.Errorf("status after part = %+v", st)
+	}
+	// Unlike after a kick, the bot stays out.
+	conn.ExpectNothing(200 * time.Millisecond)
+}
+
+func TestFullEventQueueDropsEvents(t *testing.T) {
+	b := New(testConfig(1), slog.New(slog.DiscardHandler)) // not running: nothing reads events
+	for range eventQueueSize + 2 {
+		b.emit(EventMessage, "moi")
+	}
+	if got := b.Status().DroppedEvents; got != 2 {
+		t.Errorf("dropped = %d, want 2", got)
+	}
+}
+
+func TestLogHandler(t *testing.T) {
+	for kind, want := range map[EventKind]string{
+		EventMessage:  "kind=message text=moi",
+		EventAction:   "kind=action text=moi",
+		EventOwn:      "kind=own text=moi",
+		EventJoined:   "kind=joined\n",
+		EventLeft:     "kind=left\n",
+		EventKind(99): "kind=unknown\n",
+	} {
+		var logs bytes.Buffer
+		LogHandler{Log: slog.New(slog.NewTextHandler(&logs, nil))}.HandleEvent(
+			context.Background(), Event{Kind: kind, Text: "moi"}, nil)
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("log = %q, want %q", logs.String(), want)
+		}
 	}
 }

@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -281,5 +282,74 @@ func TestStripReasoning(t *testing.T) {
 		if got := StripReasoning(in); got != want {
 			t.Errorf("StripReasoning(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestBadResponses(t *testing.T) {
+	long := strings.Repeat("x", 300)
+	tests := map[string]struct {
+		status  int
+		body    string
+		want    string
+		notWant string
+	}{
+		"not JSON":        {200, "<html>", "decoding response", ""},
+		"no choices":      {200, `{"choices":[]}`, "no choices", ""},
+		"long error body": {500, long, "HTTP 500: " + long[:200], long[:201]},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tt.status)
+				w.Write([]byte(tt.body))
+			}))
+			defer srv.Close()
+			c := NewClient([]Backend{{Name: "a", BaseURL: srv.URL, Model: "m"}}, testOpts(), discard())
+			_, err := c.Complete(context.Background(), []Message{{"user", "u"}})
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("err = %v, want it to contain %q", err, tt.want)
+			}
+			if tt.notWant != "" && strings.Contains(err.Error(), tt.notWant) {
+				t.Error("error message was not shortened")
+			}
+		})
+	}
+}
+
+// When the token limit runs out before any reply, the log says which
+// setting to change.
+func TestTokenLimitHint(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte(`{"choices":[{"message":{"content":"<think>hmm"},"finish_reason":"length"}]}`))
+	}))
+	defer srv.Close()
+	for reasoning, want := range map[bool]string{false: "raise llm.max_tokens", true: "raise llm.reasoning_max_tokens"} {
+		var logs bytes.Buffer
+		opts := testOpts()
+		opts.Reasoning = reasoning
+		c := NewClient([]Backend{{Name: "a", BaseURL: srv.URL, Model: "m"}}, opts, slog.New(slog.NewTextHandler(&logs, nil)))
+		res, err := c.Complete(context.Background(), []Message{{"user", "u"}})
+		if err != nil || res.Text != "" {
+			t.Errorf("reasoning=%v: result = %+v, err = %v", reasoning, res, err)
+		}
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("reasoning=%v: log lacks %q:\n%s", reasoning, want, logs.String())
+		}
+	}
+}
+
+func TestCancelledCompleteKeepsBackendUp(t *testing.T) {
+	srv, _ := fakeAPI(t, 200, ptr("moi"), nil)
+	c := NewClient([]Backend{{Name: "a", BaseURL: srv.URL + "/v1", Model: "m", WarmUp: true}}, testOpts(), discard())
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := c.Complete(ctx, nil); !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want context.Canceled", err)
+	}
+	if n := c.WarmUp(ctx); n != 0 {
+		t.Errorf("WarmUp = %d, want 0", n)
+	}
+	if res, err := c.Complete(context.Background(), nil); err != nil || res.Text != "moi" {
+		t.Errorf("after cancel: result = %+v, err = %v", res, err)
 	}
 }

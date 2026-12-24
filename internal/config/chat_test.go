@@ -69,6 +69,11 @@ func TestPersonaFile(t *testing.T) {
 	if _, _, err := Load(path); err == nil {
 		t.Error("empty persona file accepted")
 	}
+
+	os.WriteFile(persona, []byte(strings.Repeat("a", maxPromptTextBytes+1)), 0o600)
+	if _, _, err := Load(path); err == nil || !strings.Contains(err.Error(), "larger than") {
+		t.Errorf("oversized persona file: err = %v", err)
+	}
 }
 
 func TestInlinePersonaAndInstructions(t *testing.T) {
@@ -149,6 +154,10 @@ func TestChatValidate(t *testing.T) {
 		"zero typing speed":       func(c *Config) { c.Chat.TypingSpeed = 0 },
 		"zero per hour":           func(c *Config) { c.Chat.MaxRepliesPerHour = 0 },
 		"tiny max tokens":         func(c *Config) { c.LLM.MaxTokens = 5 },
+		"zero timeout":            func(c *Config) { c.LLM.Timeout = 0 },
+		"effort with space":       func(c *Config) { c.LLM.Backends[0].ReasoningEffort = "very low" },
+		"no history":              func(c *Config) { c.Chat.HistoryLines = 0 },
+		"tiny reply limit":        func(c *Config) { c.Chat.MaxReplyChars = 19 },
 		"temperature":             func(c *Config) { c.LLM.Temperature = 3 },
 	}
 	for name, mutate := range tests {

@@ -3,8 +3,10 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -27,39 +29,54 @@ Commands:
 `
 
 func main() {
-	configPath := flag.String("config", "", "read the socket path from this config file")
-	socket := flag.String("socket", "", "control socket path (default: "+config.DefaultSocketPath()+")")
-	flag.Usage = func() {
-		fmt.Fprint(os.Stderr, usage)
-		flag.PrintDefaults()
-	}
-	flag.Parse()
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
 
-	path, err := socketPath(*configPath, *socket)
-	if err != nil {
-		fail(err)
+// run executes one command and returns the process exit code: 0 on success,
+// 1 when the command fails and 2 for invalid usage.
+func run(args []string, stdout, stderr io.Writer) int {
+	flags := flag.NewFlagSet("ircbotctl", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	configPath := flags.String("config", "", "read the socket path from this config file")
+	socket := flags.String("socket", "", "control socket path (default: "+config.DefaultSocketPath()+")")
+	flags.Usage = func() {
+		fmt.Fprint(stderr, usage)
+		flags.PrintDefaults()
 	}
-	req, err := buildRequest(flag.Args())
+	// Parse reports its own errors and prints the usage.
+	if err := flags.Parse(args); errors.Is(err, flag.ErrHelp) {
+		return 0
+	} else if err != nil {
+		return 2
+	}
+
+	req, err := buildRequest(flags.Args())
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "ircbotctl:", err)
-		flag.Usage()
-		os.Exit(2)
+		fmt.Fprintln(stderr, "ircbotctl:", err)
+		flags.Usage()
+		return 2
+	}
+	if err := execute(*configPath, *socket, req, stdout); err != nil {
+		fmt.Fprintln(stderr, "ircbotctl:", err)
+		return 1
+	}
+	return 0
+}
+
+// execute sends req to the bot and prints the result.
+func execute(configPath, socket string, req control.Request, stdout io.Writer) error {
+	path, err := socketPath(configPath, socket)
+	if err != nil {
+		return err
 	}
 	resp, err := control.Call(path, req)
 	if err != nil {
-		fail(fmt.Errorf("cannot reach the bot at %s: %w", path, err))
+		return fmt.Errorf("cannot reach the bot at %s: %w", path, err)
 	}
 	if !resp.OK {
-		fail(fmt.Errorf("%s", resp.Error))
+		return errors.New(resp.Error)
 	}
-	if err := printResult(req.Cmd, resp.Result); err != nil {
-		fail(err)
-	}
-}
-
-func fail(err error) {
-	fmt.Fprintln(os.Stderr, "ircbotctl:", err)
-	os.Exit(1)
+	return printResult(stdout, req.Cmd, resp.Result)
 }
 
 func socketPath(configPath, socket string) (string, error) {
@@ -109,23 +126,23 @@ func buildRequest(args []string) (control.Request, error) {
 	return control.Request{}, fmt.Errorf("unknown command %q", args[0])
 }
 
-func printResult(cmd string, raw json.RawMessage) error {
+func printResult(w io.Writer, cmd string, raw json.RawMessage) error {
 	switch cmd {
 	case "status":
 		var st control.Status
 		if err := json.Unmarshal(raw, &st); err != nil {
 			return err
 		}
-		printStatus(st.Bot)
+		printStatus(w, st.Bot)
 		if st.Chat != nil {
-			printChatStatus(*st.Chat)
+			printChatStatus(w, *st.Chat)
 		}
 	case "say":
 		var r struct{ Sent string }
 		if err := json.Unmarshal(raw, &r); err != nil {
 			return err
 		}
-		fmt.Println("sent:", r.Sent)
+		fmt.Fprintln(w, "sent:", r.Sent)
 	case "listen_only":
 		var r struct {
 			ListenOnly bool `json:"listen_only"`
@@ -133,7 +150,7 @@ func printResult(cmd string, raw json.RawMessage) error {
 		if err := json.Unmarshal(raw, &r); err != nil {
 			return err
 		}
-		fmt.Println("listen-only:", onOff(r.ListenOnly))
+		fmt.Fprintln(w, "listen-only:", onOff(r.ListenOnly))
 	case "chat":
 		var r struct {
 			Chat bool `json:"chat"`
@@ -141,21 +158,21 @@ func printResult(cmd string, raw json.RawMessage) error {
 		if err := json.Unmarshal(raw, &r); err != nil {
 			return err
 		}
-		fmt.Println("chat:", onOff(r.Chat))
+		fmt.Fprintln(w, "chat:", onOff(r.Chat))
 	case "reload":
-		fmt.Println("reloaded (see the bot's log for details)")
+		fmt.Fprintln(w, "reloaded (see the bot's log for details)")
 	case "prompt":
 		var r struct{ Prompt string }
 		if err := json.Unmarshal(raw, &r); err != nil {
 			return err
 		}
-		fmt.Println(r.Prompt)
+		fmt.Fprintln(w, r.Prompt)
 	}
 	return nil
 }
 
-func printStatus(st bot.Status) {
-	row := func(k string, v any) { fmt.Printf("%-18s %v\n", k+":", v) }
+func printStatus(w io.Writer, st bot.Status) {
+	row := func(k string, v any) { fmt.Fprintf(w, "%-18s %v\n", k+":", v) }
 	row("connected", yesNo(st.Connected))
 	if st.Connected {
 		row("server", st.Server)
@@ -177,9 +194,9 @@ func printStatus(st bot.Status) {
 	}
 }
 
-func printChatStatus(st chat.Status) {
-	row := func(k string, v any) { fmt.Printf("%-18s %v\n", k+":", v) }
-	fmt.Println()
+func printChatStatus(w io.Writer, st chat.Status) {
+	row := func(k string, v any) { fmt.Fprintf(w, "%-18s %v\n", k+":", v) }
+	fmt.Fprintln(w)
 	row("chat", onOff(st.Enabled))
 	row("model", st.Model)
 	if len(st.WakeWords) > 0 {
