@@ -76,14 +76,10 @@ func TestSplitTextShort(t *testing.T) {
 }
 
 func TestIsNickChar(t *testing.T) {
-	for _, r := range "azAZ09-_[]{}\\|^`" {
-		if !IsNickChar(r) {
-			t.Errorf("IsNickChar(%q) = false", r)
-		}
-	}
-	for _, r := range " !@#:,.~ä\x00" {
-		if IsNickChar(r) {
-			t.Errorf("IsNickChar(%q) = true", r)
+	const allowed = "azAZ09-_[]{}\\|^`"
+	for _, r := range allowed + " !@#:,.~ä\x00" {
+		if got, want := IsNickChar(r), strings.ContainsRune(allowed, r); got != want {
+			t.Errorf("IsNickChar(%q) = %v, want %v", r, got, want)
 		}
 	}
 }

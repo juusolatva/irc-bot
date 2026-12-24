@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -477,9 +478,21 @@ func TestClientTLSSkipVerify(t *testing.T) {
 func TestConfigDefaults(t *testing.T) {
 	var cfg Config
 	cfg.setDefaults()
-	if cfg.ReconnectMin != 15*time.Second || cfg.ReconnectMax != 10*time.Minute ||
-		cfg.FloodBurst != 4 || cfg.FloodInterval != 2*time.Second || cfg.Logger == nil {
-		t.Errorf("defaults = %+v", cfg)
+	if cfg.Logger == nil {
+		t.Error("no default logger")
+	}
+	cfg.Logger = nil // checked above
+	want := Config{
+		ConnectTimeout: 30 * time.Second,
+		PingInterval:   2 * time.Minute,
+		PingTimeout:    time.Minute,
+		ReconnectMin:   15 * time.Second,
+		ReconnectMax:   10 * time.Minute,
+		FloodBurst:     4,
+		FloodInterval:  2 * time.Second,
+	}
+	if !reflect.DeepEqual(cfg, want) {
+		t.Errorf("defaults = %+v, want %+v", cfg, want)
 	}
 
 	cfg = Config{ReconnectMin: time.Hour}

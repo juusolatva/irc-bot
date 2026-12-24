@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"ircbot/internal/bot"
@@ -397,15 +400,32 @@ func TestHandlerSendFailures(t *testing.T) {
 }
 
 func TestHandlerJudgeErrorMeansNo(t *testing.T) {
-	h := newTestHandler(t, "http://127.0.0.1:1/v1", func(c *config.Chat) {
+	// Fails the judge's question, but would answer a request for a reply.
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		body, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(body), "KYLLÄ tai EI") {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Write([]byte(`{"choices":[{"message":{"content":"joo"}}]}`))
+	}))
+	defer srv.Close()
+	h := newTestHandler(t, srv.URL, func(c *config.Chat) {
 		c.Judge = true
 		c.ReplyChance = 1
 	})
+	lc := config.Default().LLM
+	lc.RetryAfter = 0 // keep using the backend after the failure
+	lc.Backends = []config.LLMBackend{{Name: "fake", BaseURL: srv.URL, Model: "m"}}
+	h.Reconfigure(h.settings, lc)
+
 	r := &fakeResponder{}
 	h.HandleEvent(context.Background(), ev(bot.EventMessage, "sataa taas"), r)
 	irctest.WaitFor(t, func() bool { return h.Status().LastError != "" && !h.Status().Busy })
-	if r.count() != 0 {
-		t.Errorf("said %q although the judge failed", r.said)
+	if n := requests.Load(); n != 1 || r.count() != 0 {
+		t.Errorf("%d requests, said %q; want only the judge request and no reply", n, r.said)
 	}
 }
 
@@ -437,14 +457,20 @@ func TestHandlerSystemPromptUsesPersona(t *testing.T) {
 }
 
 func TestSleepCtx(t *testing.T) {
-	if err := sleepCtx(context.Background(), time.Millisecond); err != nil {
-		t.Errorf("sleepCtx = %v", err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	for _, d := range []time.Duration{0, time.Hour} {
-		if err := sleepCtx(ctx, d); !errors.Is(err, context.Canceled) {
-			t.Errorf("sleepCtx(cancelled, %v) = %v, want context.Canceled", d, err)
+	synctest.Test(t, func(t *testing.T) { // fake clock
+		start := time.Now()
+		if err := sleepCtx(t.Context(), time.Minute); err != nil {
+			t.Errorf("sleepCtx = %v", err)
 		}
-	}
+		if d := time.Since(start); d != time.Minute {
+			t.Errorf("slept %v, want 1m", d)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		for _, d := range []time.Duration{0, time.Hour} {
+			if err := sleepCtx(ctx, d); !errors.Is(err, context.Canceled) {
+				t.Errorf("sleepCtx(cancelled, %v) = %v, want context.Canceled", d, err)
+			}
+		}
+	})
 }

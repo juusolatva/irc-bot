@@ -53,10 +53,32 @@ func startServer(t *testing.T, fb *fakeBot) string {
 	return path
 }
 
-func runCtl(args ...string) (code int, stdout, stderr string) {
+// result is the outcome of one ircbotctl command.
+type result struct {
+	code           int
+	stdout, stderr string
+}
+
+func runCtl(args ...string) result {
 	var out, errOut bytes.Buffer
-	code = run(args, &out, &errOut)
-	return code, out.String(), errOut.String()
+	code := run(args, &out, &errOut)
+	return result{code, out.String(), errOut.String()}
+}
+
+// checkStderr verifies that a command ends with the given exit code, prints
+// nothing to stdout and mentions want on stderr.
+func checkStderr(t *testing.T, args []string, code int, want string) {
+	t.Helper()
+	got := runCtl(args...)
+	if got.code != code {
+		t.Errorf("%q: exit code %d, want %d", args, got.code, code)
+	}
+	if got.stdout != "" {
+		t.Errorf("%q: unexpected output %q", args, got.stdout)
+	}
+	if !strings.Contains(got.stderr, want) {
+		t.Errorf("%q: stderr = %q, want it to contain %q", args, got.stderr, want)
+	}
 }
 
 func TestCommands(t *testing.T) {
@@ -72,32 +94,23 @@ func TestCommands(t *testing.T) {
 		{[]string{"chat", "off"}, "chat: off\n"},
 		{[]string{"prompt"}, "Olet merirosvo.\n"},
 	} {
-		code, stdout, stderr := runCtl(append([]string{"-socket", path}, tt.args...)...)
-		if code != 0 || stdout != tt.want || stderr != "" {
-			t.Errorf("%q: code %d, stdout %q, stderr %q; want stdout %q", tt.args, code, stdout, stderr, tt.want)
+		got := runCtl(append([]string{"-socket", path}, tt.args...)...)
+		if want := (result{stdout: tt.want}); got != want {
+			t.Errorf("%q: got %+v, want %+v", tt.args, got, want)
 		}
 	}
 }
 
 func TestCommandFailureExitsWithOne(t *testing.T) {
 	path := startServer(t, &fakeBot{})
-	code, stdout, stderr := runCtl("-socket", path, "reload")
-	if code != 1 || stdout != "" || stderr != "ircbotctl: bad config\n" {
-		t.Errorf("reload: code %d, stdout %q, stderr %q", code, stdout, stderr)
-	}
-
-	code, _, stderr = runCtl("-socket", filepath.Join(t.TempDir(), "none.sock"), "status")
-	if code != 1 || !strings.Contains(stderr, "cannot reach the bot") {
-		t.Errorf("no bot: code %d, stderr %q", code, stderr)
-	}
-
-	code, _, stderr = runCtl("-config", filepath.Join(t.TempDir(), "none.toml"), "status")
-	if code != 1 || !strings.Contains(stderr, "none.toml") {
-		t.Errorf("no config: code %d, stderr %q", code, stderr)
-	}
+	missing := t.TempDir()
+	checkStderr(t, []string{"-socket", path, "reload"}, 1, "ircbotctl: bad config\n")
+	checkStderr(t, []string{"-socket", filepath.Join(missing, "none.sock"), "status"}, 1, "cannot reach the bot")
+	checkStderr(t, []string{"-config", filepath.Join(missing, "none.toml"), "status"}, 1, "none.toml")
 }
 
 func TestInvalidUsage(t *testing.T) {
+	const usageLine = "Usage: ircbotctl"
 	for _, args := range [][]string{
 		{},
 		{"dance"},
@@ -109,14 +122,10 @@ func TestInvalidUsage(t *testing.T) {
 		{"listen-only", "on", "off"},
 		{"-nonsense"},
 	} {
-		code, stdout, stderr := runCtl(args...)
-		if code != 2 || stdout != "" || !strings.Contains(stderr, "Usage: ircbotctl") {
-			t.Errorf("%q: code %d, stdout %q, stderr %q; want code 2 and the usage", args, code, stdout, stderr)
-		}
+		checkStderr(t, args, 2, usageLine)
 	}
-	if code, _, stderr := runCtl("-h"); code != 0 || !strings.Contains(stderr, "Usage: ircbotctl") {
-		t.Errorf("-h: code %d, stderr %q", code, stderr)
-	}
+	// Asking for help is not an error.
+	checkStderr(t, []string{"-h"}, 0, usageLine)
 }
 
 func TestSocketPath(t *testing.T) {
@@ -146,31 +155,35 @@ socket = "/run/from-config.sock"
 	}
 }
 
-// checkRows verifies that out has a "key: value" row for each entry in want,
-// and no row for the keys in absent.
-func checkRows(t *testing.T, out string, want map[string]string, absent ...string) {
+// statusRows runs the status command and returns its "key: value" rows.
+func statusRows(t *testing.T, fb *fakeBot) map[string]string {
 	t.Helper()
+	got := runCtl("-socket", startServer(t, fb), "status")
+	if got.code != 0 {
+		t.Fatalf("status: %+v", got)
+	}
 	rows := make(map[string]string)
-	for _, line := range strings.Split(out, "\n") {
+	for _, line := range strings.Split(got.stdout, "\n") {
 		if k, v, ok := strings.Cut(line, ":"); ok {
 			rows[k] = strings.TrimSpace(v)
 		}
 	}
+	return rows
+}
+
+// checkRows verifies the rows named in want.
+func checkRows(t *testing.T, rows, want map[string]string) {
+	t.Helper()
 	for k, v := range want {
 		if rows[k] != v {
 			t.Errorf("row %q = %q, want %q", k, rows[k], v)
-		}
-	}
-	for _, k := range absent {
-		if v, ok := rows[k]; ok {
-			t.Errorf("unexpected row %q = %q", k, v)
 		}
 	}
 }
 
 func TestStatusFull(t *testing.T) {
 	hourAgo := time.Now().Add(-time.Hour)
-	path := startServer(t, &fakeBot{control.Status{
+	rows := statusRows(t, &fakeBot{control.Status{
 		Bot: bot.Status{
 			Connected: true, Server: "irc.example.test", Nick: "testbot", Channel: "#chan",
 			Joined: true, Members: 3, ListenOnly: true, Sent: 7, Filtered: 2, DroppedEvents: 1,
@@ -182,33 +195,32 @@ func TestStatusFull(t *testing.T) {
 			LastBackend: "fake", LastLatency: "1.2s", LastError: "timeout", LastErrorAt: hourAgo,
 		},
 	}})
-	code, stdout, stderr := runCtl("-socket", path, "status")
-	if code != 0 {
-		t.Fatalf("code %d, stderr %q", code, stderr)
-	}
-	checkRows(t, stdout, map[string]string{
+	checkRows(t, rows, map[string]string{
 		"connected": "yes", "server": "irc.example.test", "nick": "testbot", "channel": "#chan",
 		"joined": "yes", "anonymous channel": "no", "known members": "3", "listen-only": "on",
 		"messages sent": "7", "filtered replies": "2", "dropped events": "1",
 		"chat": "on", "model": "fake/m", "wake words": "kahvi, tee", "replies/hour": "4 of max 20",
 		"last backend": "fake (1.2s)", "busy": "preparing a reply",
 	})
-	for _, want := range []string{"last activity:", "last reply:", "ago: timeout"} {
-		if !strings.Contains(stdout, want) {
-			t.Errorf("output lacks %q:\n%s", want, stdout)
+	// Ages depend on the clock, so check only their form.
+	for key, suffix := range map[string]string{"last activity": " ago", "last reply": " ago", "last error": "ago: timeout"} {
+		if !strings.HasSuffix(rows[key], suffix) {
+			t.Errorf("row %q = %q, want it to end with %q", key, rows[key], suffix)
 		}
 	}
 }
 
 func TestStatusLeavesOutUnknownValues(t *testing.T) {
-	path := startServer(t, &fakeBot{control.Status{Chat: &chat.Status{}}})
-	code, stdout, stderr := runCtl("-socket", path, "status")
-	if code != 0 {
-		t.Fatalf("code %d, stderr %q", code, stderr)
-	}
-	checkRows(t, stdout, map[string]string{"connected": "no", "joined": "no", "chat": "off"},
+	rows := statusRows(t, &fakeBot{control.Status{Chat: &chat.Status{}}})
+	checkRows(t, rows, map[string]string{"connected": "no", "joined": "no", "chat": "off"})
+	for _, key := range []string{
 		"server", "nick", "dropped events", "last activity",
-		"wake words", "last reply", "last backend", "busy", "last error")
+		"wake words", "last reply", "last backend", "busy", "last error",
+	} {
+		if v, ok := rows[key]; ok {
+			t.Errorf("unexpected row %q = %q", key, v)
+		}
+	}
 }
 
 func TestPrintResultRejectsBadJSON(t *testing.T) {

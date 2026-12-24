@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -46,19 +47,22 @@ func TestLimiterDisabled(t *testing.T) {
 }
 
 func TestLimiterWait(t *testing.T) {
-	// A burst below one is raised to one.
-	l := NewLimiter(0, 10*time.Millisecond)
-	for range 2 { // at once, then after the interval
-		if err := l.Wait(context.Background()); err != nil {
-			t.Fatal(err)
+	synctest.Test(t, func(t *testing.T) { // fake clock
+		l := NewLimiter(0, time.Hour) // a burst below one is raised to one
+		start := time.Now()
+		for i, want := range []time.Duration{0, time.Hour, 2 * time.Hour} {
+			if err := l.Wait(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if d := time.Since(start); d != want {
+				t.Errorf("line %d sent after %v, want %v", i, d, want)
+			}
 		}
-	}
 
-	l = NewLimiter(1, time.Hour)
-	l.reserve()
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if err := l.Wait(ctx); !errors.Is(err, context.Canceled) {
-		t.Errorf("Wait = %v, want context.Canceled", err)
-	}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if err := l.Wait(ctx); !errors.Is(err, context.Canceled) {
+			t.Errorf("Wait = %v, want context.Canceled", err)
+		}
+	})
 }

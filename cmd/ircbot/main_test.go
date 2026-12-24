@@ -100,75 +100,102 @@ func newTestApp(t *testing.T, path string) (*app, *syncBuffer) {
 	return a, logs
 }
 
-// TestRun runs the whole daemon against a fake IRC server and controls it
-// through its socket.
-func TestRun(t *testing.T) {
+// call sends a control request and fails the test unless the outcome matches
+// wantOK. It returns the result as JSON text.
+func call(t *testing.T, socket string, req control.Request, wantOK bool) string {
+	t.Helper()
+	resp, err := control.Call(socket, req)
+	if err != nil {
+		t.Fatalf("%s: %v", req.Cmd, err)
+	}
+	if resp.OK != wantOK {
+		t.Errorf("%s: response = %+v, want ok = %v", req.Cmd, resp, wantOK)
+	}
+	return string(resp.Result)
+}
+
+// startRun starts the daemon against a fake IRC server and waits until it is
+// on the channel. The daemon is stopped, and its shutdown checked, when the
+// test ends.
+func startRun(t *testing.T) (conn *irctest.Conn, socket string) {
+	t.Helper()
 	srv := irctest.NewServer(t)
 	path := configPath(t)
+	socket = filepath.Join(filepath.Dir(path), "c.sock")
 	writeConfig(t, path, srv.Port(), backend)
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- run(ctx, path) }()
+	t.Cleanup(func() {
+		cancel()
+		checkStopped(t, done, socket)
+	})
 
-	conn := srv.Accept()
+	conn = srv.Accept()
 	conn.Expect("USER")
 	conn.Welcome("testbot")
 	conn.ConfirmInvisible("testbot")
 	conn.Expect("JOIN #chan")
 	conn.Send(":testbot!~irc@h.example.test JOIN #chan")
-
-	socket := filepath.Join(filepath.Dir(path), "c.sock")
-	call := func(req control.Request) *control.Response {
-		t.Helper()
-		resp, err := control.Call(socket, req)
-		if err != nil {
-			t.Fatalf("%s: %v", req.Cmd, err)
-		}
-		return resp
-	}
 	irctest.WaitFor(t, func() bool {
-		return strings.Contains(string(call(control.Request{Cmd: "status"}).Result), `"joined":true`)
+		return strings.Contains(call(t, socket, control.Request{Cmd: "status"}, true), `"joined":true`)
 	})
-	if resp := call(control.Request{Cmd: "say", Text: "moi kaikille"}); !resp.OK {
-		t.Errorf("say: %+v", resp)
-	}
-	conn.Expect("PRIVMSG #chan :moi kaikille")
-	on := true
-	if resp := call(control.Request{Cmd: "listen_only", Value: &on}); !resp.OK {
-		t.Errorf("listen_only: %+v", resp)
-	}
-	if resp := call(control.Request{Cmd: "say", Text: "hiljaa"}); resp.OK {
-		t.Error("said something in listen-only mode")
-	}
-	if resp := call(control.Request{Cmd: "prompt"}); !resp.OK || strings.Contains(string(resp.Result), "testbot") {
-		t.Errorf("prompt: %+v", resp)
-	}
+	return conn, socket
+}
 
-	cancel()
-	conn.Expect("QUIT")
-	conn.Raw.Close()
+// checkStopped waits for run to return and verifies that it cleaned up.
+func checkStopped(t *testing.T, done <-chan error, socket string) {
+	t.Helper()
 	select {
 	case err := <-done:
 		if err != nil {
 			t.Errorf("run = %v", err)
 		}
 	case <-time.After(irctest.Timeout):
-		t.Fatal("run did not stop")
+		t.Error("run did not stop")
+		return
 	}
 	if _, err := os.Stat(socket); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("control socket left behind: %v", err)
 	}
 }
 
-func TestRunWithoutControlSocket(t *testing.T) {
-	path := configPath(t)
-	writeConfig(t, path, 1, "enabled = false\n")
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if err := run(ctx, path); err != nil {
-		t.Errorf("run = %v", err)
+// TestRun runs the whole daemon and controls it through its socket.
+func TestRun(t *testing.T) {
+	conn, socket := startRun(t)
+
+	call(t, socket, control.Request{Cmd: "say", Text: "moi kaikille"}, true)
+	conn.Expect("PRIVMSG #chan :moi kaikille")
+	if prompt := call(t, socket, control.Request{Cmd: "prompt"}, true); strings.Contains(prompt, "testbot") {
+		t.Errorf("the prompt contains the nick: %s", prompt)
 	}
+
+	on := true
+	call(t, socket, control.Request{Cmd: "listen_only", Value: &on}, true)
+	call(t, socket, control.Request{Cmd: "say", Text: "hiljaa"}, false)
+	conn.ExpectNothing(100 * time.Millisecond)
+}
+
+func TestRunWithoutControlSocket(t *testing.T) {
+	srv := irctest.NewServer(t)
+	path := configPath(t)
+	writeConfig(t, path, srv.Port(), "enabled = false\n")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, path) }()
+
+	// The socket would be created before the bot connects.
+	conn := srv.Accept()
+	conn.Expect("USER")
+	socket := filepath.Join(filepath.Dir(path), "c.sock")
+	if _, err := os.Stat(socket); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("control socket created although it is disabled: %v", err)
+	}
+	cancel()
+	conn.Expect("QUIT")
+	conn.Raw.Close()
+	checkStopped(t, done, socket)
 }
 
 func TestRunStartupErrors(t *testing.T) {
@@ -187,34 +214,47 @@ func TestRunStartupErrors(t *testing.T) {
 	}
 }
 
-func TestReload(t *testing.T) {
+// reloadedApp returns an app started with one config and reloaded with
+// another: a new model, chat on, a persona and a new server port.
+func reloadedApp(t *testing.T) (*app, *syncBuffer) {
+	t.Helper()
 	path := configPath(t)
 	writeConfig(t, path, 1, backend)
 	a, logs := newTestApp(t, path)
-
 	writeConfig(t, path, 2, strings.Replace(backend, "m1", "m2", 1)+"[chat]\nenabled = true\npersona = \"Olet merirosvo.\"\n")
 	if err := a.Reload(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	return a, logs
+}
+
+// checkReloaded verifies that a has the chat settings of reloadedApp.
+func checkReloaded(t *testing.T, a *app) {
+	t.Helper()
 	if st := a.Status().Chat; !st.Enabled || st.Model != "fake/m2" {
 		t.Errorf("chat status = %+v", st)
 	}
 	if !strings.Contains(a.SystemPrompt(), "Olet merirosvo.") {
-		t.Error("new persona not in the prompt")
+		t.Error("the prompt lacks the new persona")
 	}
+}
+
+func TestReload(t *testing.T) {
+	a, logs := reloadedApp(t)
+	checkReloaded(t, a)
 	// Only the changed section is reported as needing a restart.
 	if out := logs.String(); !strings.Contains(out, "section=server") || strings.Count(out, "section=") != 1 {
 		t.Errorf("log = %s", out)
 	}
+}
 
-	// A broken config changes nothing.
-	writeConfig(t, path, 0, "")
+func TestReloadKeepsSettingsOnError(t *testing.T) {
+	a, _ := reloadedApp(t)
+	writeConfig(t, a.path, 0, "") // port 0 is invalid
 	if err := a.Reload(context.Background()); err == nil {
 		t.Error("reloaded an invalid config")
 	}
-	if st := a.Status().Chat; !st.Enabled || st.Model != "fake/m2" {
-		t.Errorf("chat status after failed reload = %+v", st)
-	}
+	checkReloaded(t, a)
 }
 
 func TestSetChatEnabledNeedsBackend(t *testing.T) {
@@ -252,6 +292,9 @@ func TestReloadOnSIGHUP(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { defer close(done); a.reloadOnSIGHUP(ctx) }()
+	// Sent repeatedly: a signal sent before reloadOnSIGHUP has registered is
+	// lost to it, and there is no way to see when it has. Extra reloads are
+	// harmless and run one at a time.
 	irctest.WaitFor(t, func() bool {
 		if err := syscall.Kill(os.Getpid(), syscall.SIGHUP); err != nil {
 			t.Fatal(err)
