@@ -136,6 +136,16 @@ make dev-run      # bot against the dev server
 - **Privacy behaviour changes need tests.** Show both what is blocked and
   what still gets through, so false positives are visible.
 
+## CodeScene
+
+If the CodeScene MCP tools are available:
+
+- After changing code, run `code_health_review` on the changed files. If Code
+  Health drops, fix the issues, run the review again, and use
+  `code_health_score` to confirm the result.
+- Before finishing, run `pre_commit_code_health_safeguard` and only stop when
+  it passes.
+
 ## Commits
 
 - Small, focused commits with descriptive messages: say what changed and why.
