@@ -193,4 +193,3 @@ Left out on purpose; don't add them without asking:
   IRC message parser and `privacy.Scrubber` `Clean`/`Redact` (for example:
   nothing that contains an identity term or an IP address gets through
   `Clean`).
-- [ ] **Status badges** in README.md.
