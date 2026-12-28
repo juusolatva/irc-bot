@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/juusolatva/irc-bot/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/juusolatva/irc-bot/actions/workflows/ci.yml)
 [![Quality Gate Status](https://sonarcloud.io/api/project_badges/measure?project=juusolatva_irc-bot&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=juusolatva_irc-bot)
-<!-- TODO: uncomment once the badge is enabled in CodeScene: [![CodeScene Average Code Health](https://codescene.io/projects/89038/status-badges/average-code-health)](https://codescene.io/projects/89038) -->
+[![CodeScene Average Code Health](https://codescene.io/projects/89038/status-badges/average-code-health)](https://codescene.io/projects/89038)
 [![Coverage](https://sonarcloud.io/api/project_badges/measure?project=juusolatva_irc-bot&metric=coverage)](https://sonarcloud.io/summary/new_code?id=juusolatva_irc-bot)
 [![Go version](https://img.shields.io/github/go-mod/go-version/juusolatva/irc-bot)](go.mod)
 
