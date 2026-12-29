@@ -68,6 +68,7 @@ func TestShortIdentityTerms(t *testing.T) {
 		{"“xq”", "“”", true},
 		{"xq5", "5", true},
 		{"täällä ö asuu", "täällä asuu", true},
+		{"Täällä Ö asuu", "Täällä asuu", true},
 		{"x\x02q", "", true},
 		{"exqs", "exqs", false},
 		{"xqä äxq", "xqä äxq", false},
@@ -80,6 +81,38 @@ func TestShortIdentityTerms(t *testing.T) {
 		}
 		if got := s.Redact(tt.text, nil); got != tt.redacted {
 			t.Errorf("Redact(%q) = %q, want %q", tt.text, got, tt.redacted)
+		}
+	}
+}
+
+// Letters outside ASCII match in any case, and removing a term leaves the
+// text around it intact.
+func TestIdentityIgnoresUnicodeCase(t *testing.T) {
+	s := NewScrubber(PolicyDrop, 3)
+	s.SetIdentity("realname", "Matti Meikäläinen")
+	s.SetIdentity("extra", "ÅBO", "σίσυφος")
+
+	tests := []struct{ text, redacted string }{
+		{"ÄÄ MATTI MEIKÄLÄINEN ÖÖ", "ÄÄ ÖÖ"},
+		{"Ẑẞ åbo, Åland", "Ẑẞ Åland"},
+		{"ΣΊΣΥΦΟΣ täällä", "täällä"},
+		{"ÅB on eri", "ÅB on eri"},
+	}
+	for _, tt := range tests {
+		if got := s.Redact(tt.text, nil); got != tt.redacted {
+			t.Errorf("Redact(%q) = %q, want %q", tt.text, got, tt.redacted)
+		}
+		if r := s.Clean(tt.text, nil); r.Dropped != (tt.text != tt.redacted) {
+			t.Errorf("Clean(%q) = %+v, want dropped only if it has a term", tt.text, r)
+		}
+	}
+}
+
+// Offsets in folded text must be valid in the original.
+func TestFoldKeepsOffsets(t *testing.T) {
+	for _, text := range []string{"ÄÖå [X]", "İıẞßſK", "a\xc3\xffÖ\xe2\x82", "ȺⱥΣσς", "\uFFFDÖ"} {
+		if got := fold(text); len(got) != len(text) {
+			t.Errorf("fold(%q) = %q: %d bytes, want %d", text, got, len(got), len(text))
 		}
 	}
 }

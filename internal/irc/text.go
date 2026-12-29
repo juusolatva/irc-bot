@@ -23,23 +23,24 @@ func DecodeLine(b []byte) string {
 
 // FoldCase lower-cases a nick or channel name using the rfc1459 casemapping,
 // in which []\~ are the upper-case forms of {}|^. IRCnet uses this mapping.
-func FoldCase(s string) string {
-	return strings.Map(func(r rune) rune {
-		switch r {
-		case '[':
-			return '{'
-		case ']':
-			return '}'
-		case '\\':
-			return '|'
-		case '~':
-			return '^'
-		}
-		if r >= 'A' && r <= 'Z' {
-			return r + ('a' - 'A')
-		}
-		return r
-	}, s)
+func FoldCase(s string) string { return strings.Map(FoldRune, s) }
+
+// FoldRune is FoldCase for one character.
+func FoldRune(r rune) rune {
+	switch r {
+	case '[':
+		return '{'
+	case ']':
+		return '}'
+	case '\\':
+		return '|'
+	case '~':
+		return '^'
+	}
+	if r >= 'A' && r <= 'Z' {
+		return r + ('a' - 'A')
+	}
+	return r
 }
 
 // EqualFold reports whether two nicks or channel names are equal under the

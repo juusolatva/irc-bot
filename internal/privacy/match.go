@@ -43,11 +43,37 @@ func isInvisible(r rune) bool {
 		unicode.In(r, unicode.Cf, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
 }
 
-// foldedText is text in lower case as IRC folds it. Folding only changes
-// ASCII bytes, so offsets are the same as in the original.
+// foldedText is text with case differences removed: as IRC folds it, and for
+// letters outside ASCII ("Ö") as Unicode does. Offsets are the same as in the
+// original.
 type foldedText string
 
-func fold(text string) foldedText { return foldedText(irc.FoldCase(text)) }
+func fold(text string) foldedText {
+	folded := []byte(text)
+	for i, r := range text {
+		// Invalid bytes also decode to RuneError; they stay as they are.
+		if r != utf8.RuneError {
+			utf8.EncodeRune(folded[i:], foldRune(r))
+		}
+	}
+	return foldedText(folded)
+}
+
+// foldRune returns the same rune for every case variant of r that is encoded
+// in as many bytes. The few variants of another length ("ẞ" and "ß") stay
+// distinct, because they would move the offsets.
+func foldRune(r rune) rune {
+	if r < utf8.RuneSelf {
+		return irc.FoldRune(r)
+	}
+	folded := r
+	for v := unicode.SimpleFold(r); v != r; v = unicode.SimpleFold(v) {
+		if utf8.RuneLen(v) == utf8.RuneLen(r) {
+			folded = min(folded, v)
+		}
+	}
+	return folded
+}
 
 // term is something to look for in case-folded text.
 type term struct {
