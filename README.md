@@ -38,7 +38,9 @@ in layers:
    - any `extra_terms` from the config
 
    Other members' nicks are dropped, redacted or allowed, depending on
-   `member_nick_policy`. The filter also turns text into one safe line: it
+   `member_nick_policy`. This includes people seen on the channel in the last
+   24 hours. Nicks of four or more characters are also recognised with common
+   Finnish endings ("Pekkalle"), but not when the stem changes ("Pekalle"). The filter also turns text into one safe line: it
    removes control, formatting and CTCP characters, and strips a leading `/`
    or `!`.
 3. **The connection is quiet.**

@@ -39,8 +39,10 @@ These are enforced in code and covered by tests. Keep them that way.
 1. **The model never learns identities.**
    - `bot.Event` has no sender field. Don't add one.
    - `bot.onPrivmsg` removes the bot's nicks, host and server names, and
-     other members' nicks from incoming text (`privacy.Scrubber.Redact`)
-     before handlers see it.
+     nicks of members, senders and people seen in the last 24 hours from
+     incoming text (`privacy.Scrubber.Redact`) before handlers see it.
+     Formatting and invisible characters are stripped first, so they can't
+     hide a nick. The bot's own nicks are removed inside longer words too.
    - The prompt (`internal/chat/prompt.go`, texts in `internal/chat/prompts/`)
      never contains the nick, server, channel members or connection details.
      `prompts/rules.txt` is compiled in and not configurable at runtime;
