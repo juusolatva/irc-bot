@@ -42,12 +42,13 @@ func (b *Bot) removeMember(nick string) {
 	}
 }
 
-// clearMembers empties the member list. The caller holds b.mu.
+// clearMembers empties the member list until the server sends a new one. The caller holds b.mu.
 func (b *Bot) clearMembers() {
 	for _, nick := range b.members {
 		b.remember(nick)
 	}
 	b.members = make(map[string]string)
+	b.namesDone = false
 }
 
 // remember keeps filtering nick for recentNickAge. The caller holds b.mu.
