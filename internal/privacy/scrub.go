@@ -66,8 +66,8 @@ func NewScrubber(memberPolicy Policy, minNickLen int) *Scrubber {
 func (s *Scrubber) SetIdentity(kind string, terms ...string) {
 	var folded []foldedText
 	for _, t := range terms {
-		t = strings.TrimSpace(t)
-		t = strings.TrimPrefix(t, "~") // IRC marks unverified usernames with ~
+		t = collapseSpace(stripInvisible(t)) // as the text it is compared with
+		t = strings.TrimPrefix(t, "~")       // IRC marks unverified usernames with ~
 		if len(t) < MinTermLen {
 			continue
 		}
@@ -124,11 +124,7 @@ func (s *Scrubber) findIdentity(folded foldedText) (string, bool) {
 // folded is its case-folded form.
 func (s *Scrubber) cleanMembers(text string, folded foldedText, members []string) Result {
 	changed := false
-	for _, nick := range members {
-		if len(nick) < s.minNickLen {
-			continue
-		}
-		t := wordTerm(fold(nick))
+	for _, t := range s.memberTerms(members) {
 		if !t.in(folded) {
 			continue
 		}
@@ -142,11 +138,16 @@ func (s *Scrubber) cleanMembers(text string, folded foldedText, members []string
 	if !changed {
 		return Result{Text: text}
 	}
-	text = Normalize(text)
-	if text == "" {
+	if Normalize(text) == "" {
 		return Result{Dropped: true, Reason: "member-nick"}
 	}
-	return Result{Text: text, Reason: "member-nick-redacted"}
+	// Removing a nick can join the text around it into something protected,
+	// so the shorter text goes through every check again.
+	res := s.Clean(text, members)
+	if !res.Dropped {
+		res.Reason = "member-nick-redacted"
+	}
+	return res
 }
 
 // Redact removes identity terms and member nicks from incoming channel text
@@ -174,11 +175,24 @@ func (s *Scrubber) Redact(text string, members []string) string {
 // redactTerms lists what Redact removes.
 func (s *Scrubber) redactTerms(members []string) []term {
 	terms := s.identityTerms()
+	return longestFirst(append(terms, s.memberTerms(members)...))
+}
+
+// memberTerms lists the member nicks long enough to filter.
+func (s *Scrubber) memberTerms(members []string) []term {
+	var terms []term
 	for _, nick := range members {
 		if len(nick) >= s.minNickLen {
 			terms = append(terms, wordTerm(fold(nick)))
 		}
 	}
+	return longestFirst(terms)
+}
+
+// longestFirst sorts terms so that "pekka_" is removed whole, not as
+// "pekka" with "_" left over.
+func longestFirst(terms []term) []term {
+	slices.SortFunc(terms, func(a, b term) int { return len(b.text) - len(a.text) })
 	return terms
 }
 

@@ -79,8 +79,9 @@ func (b *Bot) knownNicks() []string {
 	for _, nick := range b.members {
 		nicks = append(nicks, nick)
 	}
+	now := b.now()
 	for key, r := range b.recent {
-		if b.now().Sub(r.seen) > recentNickAge {
+		if now.Sub(r.seen) > recentNickAge {
 			delete(b.recent, key)
 		} else if _, member := b.members[key]; !member {
 			nicks = append(nicks, r.nick)

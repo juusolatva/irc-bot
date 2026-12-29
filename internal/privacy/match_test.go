@@ -101,3 +101,45 @@ func TestMemberNickForms(t *testing.T) {
 		check(in, in)
 	}
 }
+
+// Removing a member's nick must not leave text that is itself protected.
+func TestRedactPolicyRechecksResult(t *testing.T) {
+	s := NewScrubber(PolicyRedact, 3)
+	s.SetIdentity(KindNick, "vq__x7m")
+	for _, text := range []string{
+		"olen vq_Pekka_x7m",      // leaves vq__x7m
+		"osoite 192.0.2.Pekka:1", // leaves 192.0.2.1
+	} {
+		if r := s.Clean(text, []string{"Pekka"}); !r.Dropped {
+			t.Errorf("Clean(%q) = %q, want dropped", text, r.Text)
+		}
+	}
+}
+
+// Identity terms are cleaned like the text they are compared with.
+func TestIdentityTermsAreNormalised(t *testing.T) {
+	const name = "Matti  Meikä\u00adläinen"
+	s := NewScrubber(PolicyDrop, 3)
+	s.SetIdentity("realname", name)
+	for _, text := range []string{name, "Matti Meikäläinen"} {
+		if got := s.Redact(text, nil); got != "" {
+			t.Errorf("Redact(%q) = %q", text, got)
+		}
+		if r := s.Clean(text, nil); !r.Dropped {
+			t.Errorf("Clean(%q) = %q, want dropped", text, r.Text)
+		}
+	}
+}
+
+// Of overlapping nicks the longest is removed first, whatever their order.
+func TestOverlappingNicks(t *testing.T) {
+	s := NewScrubber(PolicyRedact, 3)
+	for _, members := range [][]string{{"Pekka", "Pekka_"}, {"Pekka_", "Pekka"}} {
+		if got := s.Redact("moi Pekka_ taas", members); got != "moi taas" {
+			t.Errorf("%q: Redact = %q", members, got)
+		}
+		if r := s.Clean("moi Pekka_ taas", members); r.Text != "moi taas" {
+			t.Errorf("%q: Clean = %q", members, r.Text)
+		}
+	}
+}
