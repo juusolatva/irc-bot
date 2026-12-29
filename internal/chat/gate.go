@@ -82,6 +82,24 @@ func (g *Gate) Decide(s *config.Chat, text string, now time.Time) (Trigger, stri
 	return g.roll(s.ReplyChance, TriggerRandom)
 }
 
+// DecideQueued decides about a wake word that arrived while another reply was
+// being prepared. The limits are those of Decide, but the short cooldown, which
+// that reply has usually just started, delays the answer instead of refusing
+// it: wait is what is left of it.
+func (g *Gate) DecideQueued(s *config.Chat, now time.Time) (t Trigger, wait time.Duration, reason string) {
+	if !s.Enabled {
+		return TriggerNone, 0, "disabled"
+	}
+	if g.RepliesLastHour(now) >= s.MaxRepliesPerHour {
+		return TriggerNone, 0, "hourly limit"
+	}
+	if !g.lastReply.IsZero() {
+		wait = max(0, s.ShortCooldown-now.Sub(g.lastReply))
+	}
+	t, reason = g.roll(s.WakeWordChance, TriggerWakeWord)
+	return t, wait, reason
+}
+
 func (g *Gate) roll(p float64, t Trigger) (Trigger, string) {
 	if g.rand() < p {
 		return t, t.String()

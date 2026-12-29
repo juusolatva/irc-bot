@@ -168,7 +168,8 @@ reply:
   a reply. People use it openly, so the bot refuses to start if it overlaps
   the nick. A word matches at its start, so Finnish inflections match too
   ("kahvi" also matches "kahvia" and "kahville"). If a wake word arrives while
-  a reply is being prepared, the bot answers it afterwards.
+  a reply is being prepared, the bot answers it afterwards, within the same
+  limits: `max_replies_per_hour`, `wake_word_chance` and `short_cooldown`.
 - **A follow-up:** one of the first two messages shortly after the bot spoke
   (they are probably replies to it).
 - **A question** (a message with a `?`): somewhat likely.

@@ -321,6 +321,81 @@ func TestHandlerQueuesWakeWordWhileBusy(t *testing.T) {
 	}
 }
 
+// A wake word queued behind another reply is held to the same limits as any
+// other; the short cooldown delays the answer instead of dropping it.
+func TestQueuedWakeWordObeysLimits(t *testing.T) {
+	const cooldown = 5 * time.Second
+	tests := map[string]struct {
+		mutate  func(*config.Chat)
+		replies int
+	}{
+		"allowed":      {func(*config.Chat) {}, 2},
+		"hourly limit": {func(c *config.Chat) { c.MaxRepliesPerHour = 1 }, 1},
+		"chance":       {func(c *config.Chat) { c.WakeWordChance = 0 }, 1},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			llm := &fakeLLM{answers: []string{"eka", "toka"}}
+			h := newTestHandler(t, llm.serve(t), func(c *config.Chat) {
+				c.ReplyChance, c.WakeWordChance = 1, 1
+				c.ShortCooldown = cooldown
+				tt.mutate(c)
+			})
+			clock := &fakeClock{now: time.Now()}
+			h.now, h.sleep = clock.Now, clock.Sleep
+			ctx := context.Background()
+			// The wake word arrives while the first reply is being sent,
+			// after its prompt was made.
+			r := &sayHook{}
+			var said []time.Time
+			r.hook = func() {
+				said = append(said, clock.Now())
+				if len(said) == 1 {
+					h.HandleEvent(ctx, ev(bot.EventMessage, "kahvi hei"), r)
+				}
+			}
+			h.HandleEvent(ctx, ev(bot.EventMessage, "sataa taas"), r)
+
+			// finishReply starts the follow-up before it lets go of the
+			// lock, so "not busy" means everything is done.
+			irctest.WaitFor(t, func() bool { return !h.Status().Busy })
+			if len(said) != tt.replies || llm.promptCount() != tt.replies {
+				t.Fatalf("replies = %d, prompts = %d, want %d", len(said), llm.promptCount(), tt.replies)
+			}
+			if len(said) == 2 && said[1].Sub(said[0]) < cooldown {
+				t.Errorf("answered after %v, want at least %v", said[1].Sub(said[0]), cooldown)
+			}
+		})
+	}
+}
+
+// fakeClock is a clock that only Sleep moves.
+type fakeClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *fakeClock) Sleep(ctx context.Context, d time.Duration) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(max(0, d))
+	return ctx.Err()
+}
+
+// sayHook calls hook for every line said.
+type sayHook struct{ hook func() }
+
+func (r *sayHook) Say(text string) (string, error) {
+	r.hook()
+	return text, nil
+}
+
 func TestHandlerWarmUp(t *testing.T) {
 	f := &fakeLLM{}
 	url := f.serve(t)
