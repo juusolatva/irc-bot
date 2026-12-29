@@ -18,7 +18,7 @@ const minInflectedLen = 4
 // Stem changes ("Pekka" -> "Pekalle") are not covered.
 var endingRe = regexp.MustCompile(`(?i)^([:'’]?` +
 	`(?:i?(?:n|t|a|ä|ta|tä|tta|ttä|na|nä|ksi|ssa|ssä|sta|stä|lla|llä|lta|ltä|lle|[aeiouyäö]n|h[aeiouyäö]n|seen)|i)?` +
-	`(?:ko|kö|kin|kaan|kään|han|hän|pa|pä)?)(?:$|[^0-9a-z])`)
+	`(?:ko|kö|kin|kaan|kään|han|hän|pa|pä)?)(?:$|[^a-z])`)
 
 // formattingRe matches IRC colour codes with their parameters. The digits
 // are part of the code, not of the text that follows.
@@ -52,7 +52,8 @@ func fold(text string) foldedText { return foldedText(irc.FoldCase(text)) }
 type term struct {
 	text foldedText
 	// anywhere matches inside longer words too. Otherwise the term must not
-	// touch other ASCII letters or digits, except for a Finnish ending.
+	// touch other ASCII letters, except for a Finnish ending. Digits and
+	// symbols are fine: "Pekka5" is not an ordinary word.
 	anywhere bool
 }
 
@@ -87,7 +88,7 @@ func (t term) matchAt(folded foldedText, start int) (end int, ok bool) {
 	if t.anywhere {
 		return end + n, true
 	}
-	wordStarts := start == 0 || !isAlnum(folded[start-1])
+	wordStarts := start == 0 || !isLetter(folded[start-1])
 	return end + n, wordStarts && wordEnds
 }
 
@@ -99,7 +100,7 @@ func (t term) ending(rest foldedText) (int, bool) {
 			return len(m[1]), true
 		}
 	}
-	return 0, rest == "" || !isAlnum(rest[0])
+	return 0, rest == "" || !isLetter(rest[0])
 }
 
 func (t term) in(folded foldedText) bool {
@@ -128,8 +129,8 @@ func (t term) remove(text string) string {
 	return b.String()
 }
 
-func isAlnum(c byte) bool {
-	return c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+func isLetter(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }
 
 func (f foldedText) isNickLike() bool {
