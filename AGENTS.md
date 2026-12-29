@@ -172,7 +172,7 @@ What runs, so changes keep it consistent:
   `go mod verify`, `go vet`, `go test -race` with coverage),
   `golangci-lint`, `govulncheck`, and `sonarqube`, which scans with the
   coverage from the `stable` run and is skipped with a warning whenever
-  `SONAR_TOKEN` is unavailable: on fork and Dependabot pull requests, or if
+  `SONAR_TOKEN` is unavailable: on fork or Dependabot pull requests, or if
   the secret is unset (don't add it as a Dependabot secret). Runs on
   pushes to main, pull requests, weekly and by hand.
   golangci-lint and govulncheck versions are pinned by hand; Dependabot
