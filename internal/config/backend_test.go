@@ -31,7 +31,7 @@ func TestPlainHTTPBackend(t *testing.T) {
 			if err != nil {
 				t.Fatalf("without a key: %v", err)
 			}
-			if warned := len(warnings) == 1 && strings.Contains(warnings[0], "plain HTTP"); warned != tt.remote {
+			if (len(warnings) == 1 && strings.Contains(warnings[0], "plain HTTP")) != tt.remote {
 				t.Errorf("warnings = %q, want one: %v", warnings, tt.remote)
 			}
 
@@ -46,7 +46,7 @@ func TestPlainHTTPBackend(t *testing.T) {
 func checkKeyRefused(t *testing.T, content string, want bool) {
 	t.Helper()
 	_, _, err := Load(writeConfig(t, content, 0o600))
-	if refused := err != nil && strings.Contains(err.Error(), "unencrypted"); refused != want {
+	if (err != nil && strings.Contains(err.Error(), "unencrypted")) != want {
 		t.Errorf("with a key: err = %v, want refused: %v", err, want)
 	}
 	if err != nil && strings.Contains(err.Error(), "-key") {
