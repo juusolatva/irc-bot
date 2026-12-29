@@ -97,7 +97,7 @@ func New(cfg *config.Config, log *slog.Logger, handlers ...Handler) *Bot {
 // initIdentityTerms registers everything the bot must never say.
 func (b *Bot) initIdentityTerms() {
 	id := b.cfg.Identity
-	b.scrubber.SetIdentity("config-nick", append([]string{id.Nick}, id.AltNicks...)...)
+	b.scrubber.SetIdentity(privacy.KindConfigNick, append([]string{id.Nick}, id.AltNicks...)...)
 	b.scrubber.SetIdentity("config-user", nonDefault(id.Username, config.Default().Identity.Username))
 	b.scrubber.SetIdentity("config-realname", nonDefault(id.Realname, config.Default().Identity.Realname))
 	b.scrubber.SetIdentity("config-server", b.cfg.Server.Host)
@@ -341,7 +341,7 @@ func (b *Bot) HandleMessage(c *irc.Client, m *irc.Message) {
 }
 
 func (b *Bot) onWelcome(c *irc.Client, m *irc.Message) {
-	b.scrubber.SetIdentity("nick", c.Nick())
+	b.scrubber.SetIdentity(privacy.KindNick, c.Nick())
 	b.scrubber.SetIdentity("server", m.Prefix)
 	// "Welcome to the Internet Relay Network nick!user@host" reveals how the
 	// server sees us; never repeat any of it.
@@ -506,7 +506,7 @@ func (b *Bot) onLeave(c *irc.Client, nick, channel string, kicked bool) {
 func (b *Bot) onNick(c *irc.Client, oldNick, newNick string) {
 	// The client has already updated its own nick when this runs.
 	if c.IsMe(newNick) {
-		b.scrubber.SetIdentity("nick", newNick)
+		b.scrubber.SetIdentity(privacy.KindNick, newNick)
 		return
 	}
 	b.mu.Lock()
