@@ -38,8 +38,9 @@ func checkTexts(t *testing.T, events []Event, want ...string) {
 	}
 }
 
-// The sender's nick is removed even before NAMES has listed it.
-func TestSenderRedactedBeforeNames(t *testing.T) {
+// Until NAMES has listed the members, a message could contain a nick that
+// isn't known yet, so it is ignored. Anonymous channels list no members.
+func TestMessagesBeforeNamesIgnored(t *testing.T) {
 	srv := irctest.NewServer(t)
 	_, rec := startBot(t, testConfig(srv.Port()))
 	conn := srv.Accept()
@@ -49,9 +50,14 @@ func TestSenderRedactedBeforeNames(t *testing.T) {
 	conn.Expect("JOIN")
 	conn.Send(
 		":kahvibot!~t@h.test JOIN !ABCDEkahvi",
-		":Pekka!p@h PRIVMSG !ABCDEkahvi :moi, Pekka täällä",
+		":Pekka!p@h PRIVMSG !ABCDEkahvi :Pekka ja liisa_ täällä",
+		":anonymous!anonymous@h.test PRIVMSG !ABCDEkahvi :liisa_ on täällä", // an ordinary user
+		":anonymous!anonymous@anonymous. PRIVMSG !ABCDEkahvi :nimetön viesti",
+		":irc.test 353 kahvibot = !ABCDEkahvi :kahvibot @Pekka +liisa_",
+		":irc.test 366 kahvibot !ABCDEkahvi :End of NAMES list",
+		":Pekka!p@h PRIVMSG !ABCDEkahvi :Pekka ja liisa_ taas",
 	)
-	checkTexts(t, rec.waitKind(t, EventMessage, 1), "moi, täällä")
+	checkTexts(t, rec.waitKind(t, EventMessage, 2), "nimetön viesti", "ja taas")
 }
 
 // Nicks of people who are no longer, or never were, on the channel are

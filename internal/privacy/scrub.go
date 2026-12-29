@@ -27,8 +27,8 @@ const (
 // match ordinary words far too often.
 const MinTermLen = 3
 
-// Identity kinds of the bot's own nicks. Redact removes these even inside
-// longer words.
+// Identity kinds of the bot's own nicks. These are found even inside longer
+// words, in both directions.
 const (
 	KindNick       = "nick"        // current nick
 	KindConfigNick = "config-nick" // configured nicks
@@ -112,7 +112,7 @@ func (s *Scrubber) findIdentity(folded foldedText) (string, bool) {
 	defer s.mu.RUnlock()
 	for kind, terms := range s.identity {
 		for _, t := range terms {
-			if wordTerm(t).in(folded) {
+			if identityTerm(kind, t).in(folded) {
 				return kind, true
 			}
 		}
@@ -196,17 +196,22 @@ func longestFirst(terms []term) []term {
 	return terms
 }
 
-// identityTerms lists the identity terms; the bot's own nicks match anywhere.
+// identityTerm returns the term for an identity of the given kind. The
+// bot's own nicks match anywhere.
+func identityTerm(kind string, text foldedText) term {
+	t := wordTerm(text)
+	t.anywhere = t.anywhere || kind == KindNick || kind == KindConfigNick
+	return t
+}
+
+// identityTerms lists the identity terms.
 func (s *Scrubber) identityTerms() []term {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	var terms []term
 	for kind, ts := range s.identity {
-		ownNick := kind == KindNick || kind == KindConfigNick
 		for _, folded := range ts {
-			t := wordTerm(folded)
-			t.anywhere = t.anywhere || ownNick
-			terms = append(terms, t)
+			terms = append(terms, identityTerm(kind, folded))
 		}
 	}
 	return terms

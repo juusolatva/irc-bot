@@ -41,8 +41,8 @@ func TestHiddenCharactersDontHideHost(t *testing.T) {
 	}
 }
 
-// The bot's own nick is removed from incoming text wherever it occurs.
-func TestRedactOwnNickAnywhere(t *testing.T) {
+// The bot's own nick is found wherever it occurs, in both directions.
+func TestOwnNickAnywhere(t *testing.T) {
 	s := NewScrubber(PolicyDrop, 3)
 	s.SetIdentity(KindConfigNick, "vqx7m")
 	tests := map[string]string{
@@ -58,6 +58,30 @@ func TestRedactOwnNickAnywhere(t *testing.T) {
 	for in, want := range tests {
 		if got := s.Redact(in, nil); got != want {
 			t.Errorf("Redact(%q) = %q, want %q", in, got, want)
+		}
+		if r := s.Clean(in, nil); r.Dropped != (in != want) {
+			t.Errorf("Clean(%q) = %+v, want dropped %v", in, r, in != want)
+		}
+	}
+}
+
+// Every character allowed in a nick, next to a nick.
+func TestNickNextToNickCharacters(t *testing.T) {
+	s := NewScrubber(PolicyDrop, 3)
+	s.SetIdentity(KindNick, "vqx7m")
+	members := []string{"Pekka"}
+	texts := []string{"zvqx7m", "vqx7mz"} // letters: only the bot's own nick
+	for _, c := range "-_[]{}\\|^`0123456789" {
+		for _, nick := range []string{"vqx7m", "Pekka"} {
+			texts = append(texts, nick+string(c), string(c)+nick)
+		}
+	}
+	for _, text := range texts {
+		if got := s.Redact(text, members); len(got) > 1 {
+			t.Errorf("Redact(%q) = %q", text, got)
+		}
+		if r := s.Clean(text, members); !r.Dropped {
+			t.Errorf("Clean(%q) = %q, want dropped", text, r.Text)
 		}
 	}
 }
@@ -85,6 +109,8 @@ func TestMemberNickForms(t *testing.T) {
 		"markusille ja markusin": "ja",
 		"pekka_ moi":             "_ moi",
 		"|pekka| moi":            "|| moi",
+		"pekka5 moi":             "5 moi",
+		"5pekka moi":             "5 moi",
 	}
 	for in, want := range redact {
 		check(in, want)
@@ -92,8 +118,7 @@ func TestMemberNickForms(t *testing.T) {
 	keep := []string{
 		"pekkala on paikka",
 		"xpekka",
-		"pekka2",
-		"kimmyt2",
+		"pekkab",
 		"tuolla on kylmä", // short nicks only match as such
 		"tuon sen huomenna",
 	}

@@ -56,6 +56,7 @@ type Bot struct {
 	anonymous   bool
 	members     map[string]string // folded nick -> nick
 	recent      map[string]recentNick
+	namesDone   bool // the member list is complete since our JOIN
 	now         func() time.Time
 	rejoinTimer *time.Timer
 	lastEvent   time.Time
@@ -320,6 +321,9 @@ func (b *Bot) HandleMessage(c *irc.Client, m *irc.Message) {
 		b.onNames(c, m.Param(2), m.Trailing())
 	case "366": // RPL_ENDOFNAMES: we are on the channel
 		if b.isOurChannel(m.Param(1)) {
+			b.mu.Lock()
+			b.namesDone = true
+			b.mu.Unlock()
 			b.markJoined()
 		}
 	case "403", "405", "437", "471", "473", "474", "475", "476", "477":
@@ -532,8 +536,9 @@ func (b *Bot) onNames(c *irc.Client, channel, names string) {
 
 // isAnonymousSource reports whether a message comes through an IRCnet
 // anonymous (+a) channel, where every sender is "anonymous!anonymous@anonymous.".
+// The host matters: anyone can choose that nick and username.
 func isAnonymousSource(s irc.Source) bool {
-	return strings.EqualFold(s.Nick, "anonymous") && strings.EqualFold(s.User, "anonymous")
+	return strings.EqualFold(s.String(), "anonymous!anonymous@anonymous.")
 }
 
 func (b *Bot) onPrivmsg(c *irc.Client, src irc.Source, target, text string) {
@@ -556,19 +561,32 @@ func (b *Bot) onPrivmsg(c *irc.Client, src irc.Source, target, text string) {
 		text = strings.TrimPrefix(inner, "ACTION ")
 	}
 
+	nicks, ready := b.noteSender(c, src)
+	if !ready {
+		b.log.Debug("ignored message received before the member list")
+		return
+	}
+	if text = b.scrubber.Redact(text, nicks); text == "" {
+		return
+	}
+	b.emit(kind, text)
+}
+
+// noteSender records that src wrote on the channel. It returns the nicks to
+// remove from the message, and whether they are known well enough to handle
+// it: until the member list is complete, a message may contain a nick the
+// filter doesn't know yet. Anonymous channels don't list members.
+func (b *Bot) noteSender(c *irc.Client, src irc.Source) (nicks []string, ready bool) {
+	anonymous := isAnonymousSource(src)
 	b.mu.Lock()
+	defer b.mu.Unlock()
 	b.lastEvent = time.Now()
-	if isAnonymousSource(src) && !b.anonymous {
+	if anonymous && !b.anonymous {
 		b.anonymous = true
 		b.log.Info("channel is anonymous (+a)")
 	}
 	if !c.IsMe(src.Nick) {
 		b.remember(src.Nick) // may not be a known member
 	}
-	nicks := b.knownNicks()
-	b.mu.Unlock()
-	if text = b.scrubber.Redact(text, nicks); text == "" {
-		return
-	}
-	b.emit(kind, text)
+	return b.knownNicks(), b.namesDone || anonymous
 }
