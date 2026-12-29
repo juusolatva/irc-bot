@@ -106,7 +106,11 @@ reasoning = false
 reasoning_max_tokens = 2000  # replaces max_tokens when reasoning is on; thinking counts against it
 
 # OpenAI-compatible servers, tried in order: the first one that works answers.
-# The API key can also come from IRCBOT_LLM_API_KEY (local servers need none).
+# The API key (api_key) can also come from IRCBOT_LLM_API_KEY, for every
+# backend that sets none (local servers need none). Plain http:// to another
+# machine sends the channel text unencrypted, so the bot warns about it, and
+# with an API key it refuses to start: use https:// there. Redirects are not
+# followed.
 [[llm.backend]]
 name = "lmstudio"
 base_url = "http://localhost:1234/v1"

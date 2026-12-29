@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -213,11 +214,32 @@ func validateLLM(l LLM, add func(string, ...any)) {
 	}
 }
 
-func validateBackend(i int, b LLMBackend, add func(string, ...any)) {
+// warnings lists non-fatal problems with the backends.
+func (l LLM) warnings() []string {
+	var w []string
+	for i, b := range l.Backends {
+		if l.Reasoning && b.ReasoningEffort == "none" {
+			w = append(w, fmt.Sprintf("llm.reasoning is on, but llm.backend[%d] (%s) has reasoning_effort = \"none\" and won't reason", i, b.Name))
+		}
+		if b.unencrypted() {
+			w = append(w, fmt.Sprintf("llm.backend[%d] (%s) uses plain HTTP to another machine: the channel text sent to it is unencrypted", i, b.Name))
+		}
+	}
+	return w
+}
+
+func validateBaseURL(i int, b LLMBackend, add func(string, ...any)) {
 	u, err := url.Parse(b.BaseURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		add("llm.backend[%d].base_url %q must be an http(s) URL", i, b.BaseURL)
 	}
+	if b.APIKey != "" && b.unencrypted() {
+		add("llm.backend[%d].base_url: an API key (api_key or %s) would be sent unencrypted to another machine; use https or remove the key", i, EnvLLMAPIKey)
+	}
+}
+
+func validateBackend(i int, b LLMBackend, add func(string, ...any)) {
+	validateBaseURL(i, b, add)
 	if b.Model == "" {
 		add("llm.backend[%d].model is required", i)
 	}
@@ -227,6 +249,17 @@ func validateBackend(i int, b LLMBackend, add func(string, ...any)) {
 	if b.TTL != 0 && b.TTL < time.Second {
 		add("llm.backend[%d].ttl must be 0 (not sent) or at least 1s", i)
 	}
+}
+
+// unencrypted reports whether requests to b cross the network in clear text:
+// plain HTTP to anything but this machine.
+func (b LLMBackend) unencrypted() bool {
+	u, err := url.Parse(b.BaseURL)
+	if err != nil || u.Scheme != "http" {
+		return false
+	}
+	host := u.Hostname()
+	return !strings.EqualFold(host, "localhost") && !net.ParseIP(host).IsLoopback()
 }
 
 func validateChances(ch Chat, add func(string, ...any)) {

@@ -91,12 +91,12 @@ func TestWarnsAboutReasoningOverride(t *testing.T) {
 reasoning = true
 [[llm.backend]]
 name = "lmstudio"
-base_url = "http://192.0.2.1:1234/v1"
+base_url = "https://192.0.2.1:1234/v1"
 model = "m"
 reasoning_effort = "none"
 [[llm.backend]]
 name = "other"
-base_url = "http://192.0.2.2:1234/v1"
+base_url = "https://192.0.2.2:1234/v1"
 model = "m"
 reasoning_effort = "low"
 `
