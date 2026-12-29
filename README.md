@@ -38,7 +38,9 @@ in layers:
    - any `extra_terms` from the config
 
    Other members' nicks are dropped, redacted or allowed, depending on
-   `member_nick_policy`. The filter also turns text into one safe line: it
+   `member_nick_policy`. This includes people seen on the channel in the last
+   24 hours. Nicks of four or more characters are also recognised with common
+   Finnish endings ("Pekkalle"), but not when the stem changes ("Pekalle"). The filter also turns text into one safe line: it
    removes control, formatting and CTCP characters, and strips a leading `/`
    or `!`.
 3. **The connection is quiet.**
@@ -112,7 +114,8 @@ config file avoids surprises when `XDG_RUNTIME_DIR` differs between shells).
 
 `ircbotctl` talks to the running bot through a Unix socket (default
 `$XDG_RUNTIME_DIR/ircbot/control.sock`). Only your user can access it, and
-no network port is opened.
+no network port is opened. The socket's directory must belong to you and not
+be writable by others, or the bot refuses to start.
 
 ```sh
 ircbotctl status

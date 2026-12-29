@@ -39,8 +39,10 @@ These are enforced in code and covered by tests. Keep them that way.
 1. **The model never learns identities.**
    - `bot.Event` has no sender field. Don't add one.
    - `bot.onPrivmsg` removes the bot's nicks, host and server names, and
-     other members' nicks from incoming text (`privacy.Scrubber.Redact`)
-     before handlers see it.
+     nicks of members, senders and people seen in the last 24 hours from
+     incoming text (`privacy.Scrubber.Redact`) before handlers see it.
+     Formatting and invisible characters are stripped first, so they can't
+     hide a nick. The bot's own nicks are removed inside longer words too.
    - The prompt (`internal/chat/prompt.go`, texts in `internal/chat/prompts/`)
      never contains the nick, server, channel members or connection details.
      `prompts/rules.txt` is compiled in and not configurable at runtime;
@@ -60,7 +62,8 @@ These are enforced in code and covered by tests. Keep them that way.
      sets `+i` again if it is removed.
 4. **Wake words must not overlap the nick.** Config validation rejects this,
    because people say wake words openly.
-5. **Message text in logs:** logs are local. Text the privacy filter dropped
+5. **Message text in logs:** logs are local. Passwords and channel keys are
+   never logged (`irc.logLine`). Text the privacy filter dropped
    is logged only at debug level.
 6. **The model is told not to claim to be human** when asked directly.
    Admitting it is a bot reveals nothing about its identity. This rule is

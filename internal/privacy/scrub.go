@@ -12,9 +12,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"unicode"
-
-	"ircbot/internal/irc"
 )
 
 // Policy decides what happens when other users' nicks appear in outgoing text.
@@ -30,6 +27,13 @@ const (
 // match ordinary words far too often.
 const MinTermLen = 3
 
+// Identity kinds of the bot's own nicks. Redact removes these even inside
+// longer words.
+const (
+	KindNick       = "nick"        // current nick
+	KindConfigNick = "config-nick" // configured nicks
+)
+
 // Result is the outcome of cleaning a message.
 type Result struct {
 	Text    string // cleaned text; empty if dropped
@@ -40,7 +44,7 @@ type Result struct {
 // Scrubber cleans outgoing text. It is safe for concurrent use.
 type Scrubber struct {
 	mu       sync.RWMutex
-	identity map[string][]string // kind -> folded terms
+	identity map[string][]foldedText // kind -> terms
 
 	memberPolicy Policy
 	minNickLen   int
@@ -50,7 +54,7 @@ type Scrubber struct {
 // nick that is filtered; it is never below MinTermLen.
 func NewScrubber(memberPolicy Policy, minNickLen int) *Scrubber {
 	return &Scrubber{
-		identity:     make(map[string][]string),
+		identity:     make(map[string][]foldedText),
 		memberPolicy: memberPolicy,
 		minNickLen:   max(minNickLen, MinTermLen),
 	}
@@ -60,14 +64,14 @@ func NewScrubber(memberPolicy Policy, minNickLen int) *Scrubber {
 // Messages containing any identity term are always dropped. Empty terms and
 // terms shorter than MinTermLen are ignored.
 func (s *Scrubber) SetIdentity(kind string, terms ...string) {
-	var folded []string
+	var folded []foldedText
 	for _, t := range terms {
-		t = strings.TrimSpace(t)
-		t = strings.TrimPrefix(t, "~") // IRC marks unverified usernames with ~
+		t = collapseSpace(stripInvisible(t)) // as the text it is compared with
+		t = strings.TrimPrefix(t, "~")       // IRC marks unverified usernames with ~
 		if len(t) < MinTermLen {
 			continue
 		}
-		f := irc.FoldCase(t)
+		f := fold(t)
 		if !slices.Contains(folded, f) {
 			folded = append(folded, f)
 		}
@@ -85,7 +89,7 @@ func (s *Scrubber) Clean(text string, members []string) Result {
 		return Result{Dropped: true, Reason: "empty"}
 	}
 
-	folded := irc.FoldCase(text)
+	folded := fold(text)
 
 	if kind, found := s.findIdentity(folded); found {
 		return Result{Dropped: true, Reason: "identity:" + kind}
@@ -103,12 +107,12 @@ func (s *Scrubber) Clean(text string, members []string) Result {
 
 // findIdentity reports whether the case-folded text contains an identity
 // term, and of which kind.
-func (s *Scrubber) findIdentity(folded string) (string, bool) {
+func (s *Scrubber) findIdentity(folded foldedText) (string, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for kind, terms := range s.identity {
-		for _, term := range terms {
-			if containsTerm(folded, term) {
+		for _, t := range terms {
+			if wordTerm(t).in(folded) {
 				return kind, true
 			}
 		}
@@ -118,161 +122,106 @@ func (s *Scrubber) findIdentity(folded string) (string, bool) {
 
 // cleanMembers applies the member nick policy (drop or redact) to text;
 // folded is its case-folded form.
-func (s *Scrubber) cleanMembers(text, folded string, members []string) Result {
+func (s *Scrubber) cleanMembers(text string, folded foldedText, members []string) Result {
 	changed := false
-	for _, nick := range members {
-		if len(nick) < s.minNickLen {
-			continue
-		}
-		term := irc.FoldCase(nick)
-		if !containsTerm(folded, term) {
+	for _, t := range s.memberTerms(members) {
+		if !t.in(folded) {
 			continue
 		}
 		if s.memberPolicy == PolicyDrop {
 			return Result{Dropped: true, Reason: "member-nick"}
 		}
-		text = removeTerm(text, folded, term)
-		folded = irc.FoldCase(text)
+		text = t.remove(text)
+		folded = fold(text)
 		changed = true
 	}
 	if !changed {
 		return Result{Text: text}
 	}
-	text = Normalize(text)
-	if text == "" {
+	if Normalize(text) == "" {
 		return Result{Dropped: true, Reason: "member-nick"}
 	}
-	return Result{Text: text, Reason: "member-nick-redacted"}
+	// Removing a nick can join the text around it into something protected,
+	// so the shorter text goes through every check again.
+	res := s.Clean(text, members)
+	if !res.Dropped {
+		res.Reason = "member-nick-redacted"
+	}
+	return res
 }
 
 // Redact removes identity terms and member nicks from incoming channel text
 // before it is passed on to handlers and the language model, so the model
 // never learns the bot's nick or anyone else's, even when people write them.
-// Unlike Clean it never drops the message and ignores the member policy.
+// Unlike Clean it never drops the message and ignores the member policy, and
+// it removes the bot's own nicks inside longer words too. The result has no
+// formatting or invisible characters, which could otherwise hide a nick.
 func (s *Scrubber) Redact(text string, members []string) string {
-	var terms []string
-	s.mu.RLock()
-	for _, ts := range s.identity {
-		terms = append(terms, ts...)
+	terms := s.redactTerms(members)
+	text = collapseSpace(stripInvisible(text))
+	// Removing one term can join the text around it into another.
+	for {
+		before := text
+		for _, t := range terms {
+			text = t.remove(text)
+		}
+		text = collapseSpace(text)
+		if text == before {
+			return text
+		}
 	}
-	s.mu.RUnlock()
+}
+
+// redactTerms lists what Redact removes.
+func (s *Scrubber) redactTerms(members []string) []term {
+	terms := s.identityTerms()
+	return longestFirst(append(terms, s.memberTerms(members)...))
+}
+
+// memberTerms lists the member nicks long enough to filter.
+func (s *Scrubber) memberTerms(members []string) []term {
+	var terms []term
 	for _, nick := range members {
 		if len(nick) >= s.minNickLen {
-			terms = append(terms, irc.FoldCase(nick))
+			terms = append(terms, wordTerm(fold(nick)))
 		}
 	}
+	return longestFirst(terms)
+}
 
-	changed := false
-	for _, term := range terms {
-		folded := irc.FoldCase(text)
-		if !containsTerm(folded, term) {
-			continue
+// longestFirst sorts terms so that "pekka_" is removed whole, not as
+// "pekka" with "_" left over.
+func longestFirst(terms []term) []term {
+	slices.SortFunc(terms, func(a, b term) int { return len(b.text) - len(a.text) })
+	return terms
+}
+
+// identityTerms lists the identity terms; the bot's own nicks match anywhere.
+func (s *Scrubber) identityTerms() []term {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var terms []term
+	for kind, ts := range s.identity {
+		ownNick := kind == KindNick || kind == KindConfigNick
+		for _, folded := range ts {
+			t := wordTerm(folded)
+			t.anywhere = t.anywhere || ownNick
+			terms = append(terms, t)
 		}
-		changed = true
-		if isNickLike(term) {
-			text = removeTerm(text, folded, term)
-			continue
-		}
-		// Not a nick (host name, real name): remove every occurrence.
-		var b strings.Builder
-		pos := 0
-		for {
-			i := strings.Index(folded[pos:], term)
-			if i < 0 {
-				break
-			}
-			b.WriteString(text[pos : pos+i])
-			pos += i + len(term)
-		}
-		b.WriteString(text[pos:])
-		text = b.String()
 	}
-	if !changed {
-		return text
-	}
+	return terms
+}
+
+func collapseSpace(text string) string {
 	return strings.Join(strings.Fields(text), " ")
 }
 
-// Normalize makes text safe to send as one IRC line: control and formatting
-// characters (including the CTCP marker \x01) are removed, all whitespace
+// Normalize makes text safe to send as one IRC line: control, formatting and
+// invisible characters (including the CTCP marker \x01) are removed, all whitespace
 // runs become single spaces, and leading characters that other bots or
 // clients treat as commands ('/', '!') are stripped.
 func Normalize(text string) string {
-	var b strings.Builder
-	space := false
-	for _, r := range text {
-		switch {
-		case unicode.IsSpace(r):
-			space = true
-			continue
-		case unicode.IsControl(r), r == '\u200b', r == '\ufeff', r == '\u2028', r == '\u2029':
-			continue
-		}
-		if space && b.Len() > 0 {
-			b.WriteByte(' ')
-		}
-		space = false
-		b.WriteRune(r)
-	}
-	return strings.TrimLeft(b.String(), "/! ")
-}
-
-// containsTerm reports whether term occurs in folded text. Terms made only of
-// nick characters must stand alone (not be part of a longer nick-like word);
-// other terms (host names, real names with spaces) match anywhere.
-func containsTerm(folded, term string) bool {
-	if !isNickLike(term) {
-		return strings.Contains(folded, term)
-	}
-	return indexWord(folded, term, 0) >= 0
-}
-
-func indexWord(folded, term string, from int) int {
-	for from <= len(folded) {
-		i := strings.Index(folded[from:], term)
-		if i < 0 {
-			return -1
-		}
-		i += from
-		end := i + len(term)
-		before := i == 0 || !irc.IsNickChar(rune(folded[i-1]))
-		after := end == len(folded) || !irc.IsNickChar(rune(folded[end]))
-		if before && after {
-			return i
-		}
-		from = i + 1
-	}
-	return -1
-}
-
-// removeTerm removes every stand-alone occurrence of term from text, along
-// with an addressing suffix such as "nick:" or "nick,". folded must be
-// irc.FoldCase(text); folding only changes ASCII bytes, so offsets match.
-func removeTerm(text, folded, term string) string {
-	var b strings.Builder
-	pos := 0
-	for {
-		i := indexWord(folded, term, pos)
-		if i < 0 {
-			break
-		}
-		b.WriteString(text[pos:i])
-		pos = i + len(term)
-		if pos < len(text) && (text[pos] == ':' || text[pos] == ',') {
-			pos++
-		}
-	}
-	b.WriteString(text[pos:])
-	return b.String()
-}
-
-func isNickLike(term string) bool {
-	for _, r := range term {
-		if !irc.IsNickChar(r) {
-			return false
-		}
-	}
-	return term != ""
+	return strings.TrimLeft(collapseSpace(stripInvisible(text)), "/! ")
 }
 
 var (

@@ -68,8 +68,13 @@ func testConfig(port int) *config.Config {
 // registration and the channel join.
 func startBot(t *testing.T, cfg *config.Config) (*Bot, *eventRecorder) {
 	t.Helper()
+	return startBotWithLog(t, cfg, slog.New(slog.DiscardHandler))
+}
+
+func startBotWithLog(t *testing.T, cfg *config.Config, log *slog.Logger) (*Bot, *eventRecorder) {
+	t.Helper()
 	rec := &eventRecorder{}
-	b := New(cfg, slog.New(slog.DiscardHandler), rec)
+	b := New(cfg, log, rec)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})

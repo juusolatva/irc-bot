@@ -6,7 +6,7 @@ func TestNormalize(t *testing.T) {
 	tests := map[string]string{
 		"  moi   kaikki \n\n mitä  kuuluu ": "moi kaikki mitä kuuluu",
 		"\x01ACTION waves\x01":              "ACTION waves",
-		"\x02bold\x02 \x0304colour\x03":     "bold 04colour",
+		"\x02bold\x02 \x0304colour\x03":     "bold colour",
 		"/quit hah":                         "quit hah",
 		"!op me":                            "op me",
 		" / ! /join #x":                     "join #x",

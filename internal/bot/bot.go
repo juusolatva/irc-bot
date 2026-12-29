@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"os"
 	"os/user"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -56,6 +55,8 @@ type Bot struct {
 	fullChannel string
 	anonymous   bool
 	members     map[string]string // folded nick -> nick
+	recent      map[string]recentNick
+	now         func() time.Time
 	rejoinTimer *time.Timer
 	lastEvent   time.Time
 }
@@ -69,6 +70,8 @@ func New(cfg *config.Config, log *slog.Logger, handlers ...Handler) *Bot {
 		handlers: handlers,
 		events:   make(chan Event, eventQueueSize),
 		members:  make(map[string]string),
+		recent:   make(map[string]recentNick),
+		now:      time.Now,
 	}
 	b.listenOnly.Store(cfg.Bot.ListenOnly)
 	b.client = irc.NewClient(irc.Config{
@@ -97,7 +100,7 @@ func New(cfg *config.Config, log *slog.Logger, handlers ...Handler) *Bot {
 // initIdentityTerms registers everything the bot must never say.
 func (b *Bot) initIdentityTerms() {
 	id := b.cfg.Identity
-	b.scrubber.SetIdentity("config-nick", append([]string{id.Nick}, id.AltNicks...)...)
+	b.scrubber.SetIdentity(privacy.KindConfigNick, append([]string{id.Nick}, id.AltNicks...)...)
 	b.scrubber.SetIdentity("config-user", nonDefault(id.Username, config.Default().Identity.Username))
 	b.scrubber.SetIdentity("config-realname", nonDefault(id.Realname, config.Default().Identity.Realname))
 	b.scrubber.SetIdentity("config-server", b.cfg.Server.Host)
@@ -198,13 +201,10 @@ func (b *Bot) ListenOnly() bool { return b.listenOnly.Load() }
 func (b *Bot) Say(text string) (string, error) {
 	b.mu.Lock()
 	joined := b.joined
-	members := make([]string, 0, len(b.members))
-	for _, n := range b.members {
-		members = append(members, n)
-	}
+	nicks := b.knownNicks()
 	b.mu.Unlock()
 
-	res := b.scrubber.Clean(text, members)
+	res := b.scrubber.Clean(text, nicks)
 	if res.Dropped {
 		b.filtered.Add(1)
 		b.log.Warn("reply dropped by privacy filter", "reason", res.Reason)
@@ -287,7 +287,7 @@ func (b *Bot) HandleDisconnect(_ *irc.Client, _ error) {
 	wasJoined := b.joined
 	b.joined = false
 	b.joinPending = false
-	b.members = make(map[string]string)
+	b.clearMembers()
 	if b.rejoinTimer != nil {
 		b.rejoinTimer.Stop()
 		b.rejoinTimer = nil
@@ -341,7 +341,7 @@ func (b *Bot) HandleMessage(c *irc.Client, m *irc.Message) {
 }
 
 func (b *Bot) onWelcome(c *irc.Client, m *irc.Message) {
-	b.scrubber.SetIdentity("nick", c.Nick())
+	b.scrubber.SetIdentity(privacy.KindNick, c.Nick())
 	b.scrubber.SetIdentity("server", m.Prefix)
 	// "Welcome to the Internet Relay Network nick!user@host" reveals how the
 	// server sees us; never repeat any of it.
@@ -474,7 +474,7 @@ func (b *Bot) onJoin(c *irc.Client, src irc.Source, channel string) {
 		// Our own JOIN shows how others see us on non-anonymous channels.
 		b.scrubber.SetIdentity("join-host", nonDefault(src.User, config.Default().Identity.Username), src.Host)
 		b.mu.Lock()
-		b.members = make(map[string]string)
+		b.clearMembers()
 		b.mu.Unlock()
 		b.markJoined()
 		return
@@ -492,7 +492,7 @@ func (b *Bot) onLeave(c *irc.Client, nick, channel string, kicked bool) {
 	}
 	b.mu.Lock()
 	b.joined = false
-	b.members = make(map[string]string)
+	b.clearMembers()
 	b.mu.Unlock()
 	b.emit(EventLeft, "")
 	if kicked {
@@ -506,13 +506,14 @@ func (b *Bot) onLeave(c *irc.Client, nick, channel string, kicked bool) {
 func (b *Bot) onNick(c *irc.Client, oldNick, newNick string) {
 	// The client has already updated its own nick when this runs.
 	if c.IsMe(newNick) {
-		b.scrubber.SetIdentity("nick", newNick)
+		b.scrubber.SetIdentity(privacy.KindNick, newNick)
 		return
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if _, ok := b.members[irc.FoldCase(oldNick)]; ok {
 		delete(b.members, irc.FoldCase(oldNick))
+		b.remember(oldNick)
 		b.members[irc.FoldCase(newNick)] = newNick
 	}
 }
@@ -533,21 +534,6 @@ func (b *Bot) onNames(c *irc.Client, channel, names string) {
 // anonymous (+a) channel, where every sender is "anonymous!anonymous@anonymous.".
 func isAnonymousSource(s irc.Source) bool {
 	return strings.EqualFold(s.Nick, "anonymous") && strings.EqualFold(s.User, "anonymous")
-}
-
-func (b *Bot) addMember(nick string) {
-	if nick == "" || strings.EqualFold(nick, "anonymous") {
-		return
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.members[irc.FoldCase(nick)] = nick
-}
-
-func (b *Bot) removeMember(nick string) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	delete(b.members, irc.FoldCase(nick))
 }
 
 func (b *Bot) onPrivmsg(c *irc.Client, src irc.Source, target, text string) {
@@ -576,29 +562,13 @@ func (b *Bot) onPrivmsg(c *irc.Client, src irc.Source, target, text string) {
 		b.anonymous = true
 		b.log.Info("channel is anonymous (+a)")
 	}
-	b.mu.Unlock()
-
-	b.mu.Lock()
-	members := make([]string, 0, len(b.members))
-	for _, n := range b.members {
-		members = append(members, n)
+	if !c.IsMe(src.Nick) {
+		b.remember(src.Nick) // may not be a known member
 	}
+	nicks := b.knownNicks()
 	b.mu.Unlock()
-	if text = b.scrubber.Redact(text, members); text == "" {
+	if text = b.scrubber.Redact(text, nicks); text == "" {
 		return
 	}
 	b.emit(kind, text)
-}
-
-// MemberNicks returns the known nicks on the channel, sorted. Intended for
-// tests and diagnostics only; never pass these to a language model.
-func (b *Bot) MemberNicks() []string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	var nicks []string
-	for _, n := range b.members {
-		nicks = append(nicks, n)
-	}
-	slices.Sort(nicks)
-	return nicks
 }

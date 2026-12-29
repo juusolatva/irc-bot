@@ -334,7 +334,7 @@ func (c *Client) readLoop(conn net.Conn) error {
 		if perr != nil {
 			continue
 		}
-		c.log.Debug("<<", "line", strings.TrimRight(line, "\r\n"))
+		c.log.Debug("<<", "line", logLine(line, m))
 		if err := c.handleInternal(m); err != nil {
 			return err
 		}
@@ -600,13 +600,11 @@ func (c *Client) writePassword() error {
 	return c.writeConn(line)
 }
 
-// writeLine logs line at debug level and sends it. A PASS line is logged
-// redacted, in case one is ever queued with Send instead of writePassword.
+// writeLine logs line at debug level, without passwords and channel keys,
+// and sends it.
 func (c *Client) writeLine(line string) error {
-	if m, err := Parse(line); err == nil && m.Command == "PASS" {
-		c.log.Debug(">>", "line", "PASS <redacted>")
-	} else {
-		c.log.Debug(">>", "line", line)
+	if m, err := Parse(line); err == nil {
+		c.log.Debug(">>", "line", logLine(line, m))
 	}
 	return c.writeConn(line)
 }
