@@ -60,7 +60,8 @@ These are enforced in code and covered by tests. Keep them that way.
      sets `+i` again if it is removed.
 4. **Wake words must not overlap the nick.** Config validation rejects this,
    because people say wake words openly.
-5. **Message text in logs:** logs are local. Text the privacy filter dropped
+5. **Message text in logs:** logs are local. Passwords and channel keys are
+   never logged (`irc.logLine`). Text the privacy filter dropped
    is logged only at debug level.
 6. **The model is told not to claim to be human** when asked directly.
    Admitting it is a bot reveals nothing about its identity. This rule is
