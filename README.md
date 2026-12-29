@@ -112,7 +112,8 @@ config file avoids surprises when `XDG_RUNTIME_DIR` differs between shells).
 
 `ircbotctl` talks to the running bot through a Unix socket (default
 `$XDG_RUNTIME_DIR/ircbot/control.sock`). Only your user can access it, and
-no network port is opened.
+no network port is opened. The socket's directory must belong to you and not
+be writable by others, or the bot refuses to start.
 
 ```sh
 ircbotctl status

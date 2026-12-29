@@ -77,7 +77,8 @@ extra_terms = []
 
 [control]
 # Local control socket used by ircbotctl (and a future GUI). It is a Unix
-# socket readable only by your user; no network port is opened.
+# socket readable only by your user; no network port is opened. Its directory
+# must belong to you and not be writable by others.
 enabled = true
 # Default: $XDG_RUNTIME_DIR/ircbot/control.sock
 # socket = "$XDG_RUNTIME_DIR/ircbot/control.sock"

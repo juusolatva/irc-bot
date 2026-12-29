@@ -89,25 +89,13 @@ func NewServer(path string, ctl Controller, log *slog.Logger) *Server {
 }
 
 // Listen creates the socket. It fails if another instance is already
-// listening on it. Call Serve to accept connections.
+// listening on it, or if other users could tamper with its directory. Call Serve to accept connections.
 func (s *Server) Listen() (net.Listener, error) {
-	dir := filepath.Dir(s.path)
-	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return nil, err
-		}
+	if err := prepareDir(filepath.Dir(s.path)); err != nil {
+		return nil, err
 	}
-	if fi, err := os.Lstat(s.path); err == nil {
-		if fi.Mode()&os.ModeSocket == 0 {
-			return nil, fmt.Errorf("%s exists and is not a socket", s.path)
-		}
-		if c, err := net.DialTimeout("unix", s.path, time.Second); err == nil {
-			c.Close()
-			return nil, fmt.Errorf("another instance is already listening on %s", s.path)
-		}
-		if err := os.Remove(s.path); err != nil {
-			return nil, fmt.Errorf("removing stale socket: %w", err)
-		}
+	if err := removeStale(s.path); err != nil {
+		return nil, err
 	}
 	ln, err := net.Listen("unix", s.path)
 	if err != nil {
@@ -118,6 +106,37 @@ func (s *Server) Listen() (net.Listener, error) {
 		return nil, err
 	}
 	return ln, nil
+}
+
+// prepareDir creates the socket's directory if needed and checks that it is
+// safe to use.
+func prepareDir(dir string) error {
+	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+	}
+	return checkDir(dir)
+}
+
+// removeStale removes a socket nobody is listening on. It fails if someone
+// is, or if path is something other than a socket.
+func removeStale(path string) error {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return nil // nothing there; otherwise listening will fail
+	}
+	if fi.Mode()&os.ModeSocket == 0 {
+		return fmt.Errorf("%s exists and is not a socket", path)
+	}
+	if c, err := net.DialTimeout("unix", path, time.Second); err == nil {
+		c.Close()
+		return fmt.Errorf("another instance is already listening on %s", path)
+	}
+	if err := os.Remove(path); err != nil {
+		return fmt.Errorf("removing stale socket: %w", err)
+	}
+	return nil
 }
 
 // Serve accepts connections until ctx is cancelled, then removes the socket.
@@ -243,6 +262,10 @@ func Call(path string, req Request) (*Response, error) {
 		return nil, err
 	}
 	defer conn.Close()
+	// Another user may have put a socket of their own at path.
+	if err := checkPeer(conn); err != nil {
+		return nil, fmt.Errorf("not talking to the bot: %w", err)
+	}
 	_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
 	if err := json.NewEncoder(conn).Encode(req); err != nil {
 		return nil, err
