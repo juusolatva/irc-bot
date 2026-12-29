@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"ircbot/internal/irc"
 )
@@ -42,11 +43,37 @@ func isInvisible(r rune) bool {
 		unicode.In(r, unicode.Cf, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
 }
 
-// foldedText is text in lower case as IRC folds it. Folding only changes
-// ASCII bytes, so offsets are the same as in the original.
+// foldedText is text with case differences removed: as IRC folds it, and for
+// letters outside ASCII ("Ö") as Unicode does. Offsets are the same as in the
+// original.
 type foldedText string
 
-func fold(text string) foldedText { return foldedText(irc.FoldCase(text)) }
+func fold(text string) foldedText {
+	folded := []byte(text)
+	for i, r := range text {
+		// Invalid bytes also decode to RuneError; they stay as they are.
+		if r != utf8.RuneError {
+			utf8.EncodeRune(folded[i:], foldRune(r))
+		}
+	}
+	return foldedText(folded)
+}
+
+// foldRune returns the same rune for every case variant of r that is encoded
+// in as many bytes. The few variants of another length ("ẞ" and "ß") stay
+// distinct, because they would move the offsets.
+func foldRune(r rune) rune {
+	if r < utf8.RuneSelf {
+		return irc.FoldRune(r)
+	}
+	folded := r
+	for v := unicode.SimpleFold(r); v != r; v = unicode.SimpleFold(v) {
+		if utf8.RuneLen(v) == utf8.RuneLen(r) {
+			folded = min(folded, v)
+		}
+	}
+	return folded
+}
 
 // term is something to look for in case-folded text.
 type term struct {
@@ -55,6 +82,9 @@ type term struct {
 	// touch other ASCII letters, except for a Finnish ending. Digits and
 	// symbols are fine: "Pekka5" is not an ordinary word.
 	anywhere bool
+	// short terms must not touch any letter, ASCII or not: "ä" is not found
+	// in "hyvää".
+	short bool
 }
 
 // wordTerm matches nick-like terms as words and other terms (host names,
@@ -88,8 +118,8 @@ func (t term) matchAt(folded foldedText, start int) (end int, ok bool) {
 	if t.anywhere {
 		return end + n, true
 	}
-	wordStarts := start == 0 || !isLetter(folded[start-1])
-	return end + n, wordStarts && wordEnds
+	before, _ := utf8.DecodeLastRuneInString(string(folded[:start]))
+	return end + n, !t.joins(before) && wordEnds
 }
 
 // ending returns the length of the ending at the start of rest, and whether
@@ -100,7 +130,16 @@ func (t term) ending(rest foldedText) (int, bool) {
 			return len(m[1]), true
 		}
 	}
-	return 0, rest == "" || !isLetter(rest[0])
+	after, _ := utf8.DecodeRuneInString(string(rest))
+	return 0, !t.joins(after)
+}
+
+// joins reports whether r next to the term makes it part of a longer word.
+func (t term) joins(r rune) bool {
+	if t.short {
+		return unicode.IsLetter(r)
+	}
+	return isLetter(r)
 }
 
 func (t term) in(folded foldedText) bool {
@@ -129,7 +168,7 @@ func (t term) remove(text string) string {
 	return b.String()
 }
 
-func isLetter(c byte) bool {
+func isLetter(c rune) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }
 

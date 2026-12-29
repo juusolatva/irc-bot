@@ -37,6 +37,8 @@ in layers:
    - any IPv4 or IPv6 address
    - any `extra_terms` from the config
 
+   Terms of one or two characters are matched only as whole words.
+
    Other members' nicks are dropped, redacted or allowed, depending on
    `member_nick_policy`. This includes people seen on the channel in the last
    24 hours. Nicks of four or more characters are also recognised with common
@@ -168,7 +170,8 @@ reply:
   a reply. People use it openly, so the bot refuses to start if it overlaps
   the nick. A word matches at its start, so Finnish inflections match too
   ("kahvi" also matches "kahvia" and "kahville"). If a wake word arrives while
-  a reply is being prepared, the bot answers it afterwards.
+  a reply is being prepared, the bot answers it afterwards, within the same
+  limits: `max_replies_per_hour`, `wake_word_chance` and `short_cooldown`.
 - **A follow-up:** one of the first two messages shortly after the bot spoke
   (they are probably replies to it).
 - **A question** (a message with a `?`): somewhat likely.

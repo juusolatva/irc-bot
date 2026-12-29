@@ -4,6 +4,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -239,15 +240,34 @@ func (c *Config) warnings(path string, fileSecrets bool) []string {
 	if c.Privacy.MemberNickPolicy == privacy.PolicyOff {
 		w = append(w, "privacy.member_nick_policy is off: replies may mention other users' nicks")
 	}
-	if c.LLM.Reasoning {
-		for i, b := range c.LLM.Backends {
-			if b.ReasoningEffort == "none" {
-				w = append(w, fmt.Sprintf("llm.reasoning is on, but llm.backend[%d] (%s) has reasoning_effort = \"none\" and won't reason", i, b.Name))
-			}
-		}
-	}
+	w = append(w, c.shortTermWarnings()...)
+	w = append(w, c.LLM.warnings()...)
 	if info, err := os.Stat(path); err == nil && fileSecrets && info.Mode().Perm()&0o077 != 0 {
 		w = append(w, fmt.Sprintf("%s contains a password or key but is readable by other users (chmod 600 it, or use %s / %s)", path, EnvServerPass, EnvChannelKey))
+	}
+	return w
+}
+
+// shortTermWarnings lists the configured identity terms that are so short that
+// they block replies as ordinary words, and aren't found inside longer ones.
+func (c *Config) shortTermWarnings() []string {
+	def := Default().Identity
+	terms := map[string][]string{
+		"identity.nick":       {c.Identity.Nick},
+		"identity.alt_nicks":  c.Identity.AltNicks,
+		"privacy.extra_terms": c.Privacy.ExtraTerms,
+	}
+	if c.Identity.Username != def.Username {
+		terms["identity.username"] = []string{c.Identity.Username}
+	}
+	if c.Identity.Realname != def.Realname {
+		terms["identity.realname"] = []string{c.Identity.Realname}
+	}
+	var w []string
+	for _, key := range slices.Sorted(maps.Keys(terms)) {
+		if slices.ContainsFunc(terms[key], func(t string) bool { return len(t) < privacy.MinTermLen }) {
+			w = append(w, fmt.Sprintf("%s has a value shorter than %d characters: every reply with it as a word is dropped, and it is not recognised inside longer words", key, privacy.MinTermLen))
+		}
 	}
 	return w
 }

@@ -29,12 +29,13 @@ func TestChatDefaultsOff(t *testing.T) {
 
 func TestChatLoad(t *testing.T) {
 	t.Setenv(EnvLLMAPIKey, "from-env")
-	cfg, _, err := Load(writeConfig(t, withChat, 0o600))
+	content := strings.Replace(withChat, "http://", "https://", 1)
+	cfg, _, err := Load(writeConfig(t, content, 0o600))
 	if err != nil {
 		t.Fatal(err)
 	}
 	b := cfg.LLM.Backends[0]
-	if b.BaseURL != "http://llm.example.test:11434/v1" {
+	if b.BaseURL != "https://llm.example.test:11434/v1" {
 		t.Errorf("trailing slash not trimmed: %q", b.BaseURL)
 	}
 	if b.Name != "llm.example.test:11434" {

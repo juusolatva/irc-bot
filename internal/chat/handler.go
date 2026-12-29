@@ -213,7 +213,7 @@ func (h *Handler) HandleEvent(ctx context.Context, ev bot.Event, r bot.Responder
 			h.log.Debug("not replying", "reason", reason)
 			return
 		}
-		h.startReply(ctx, trigger, r)
+		h.startReply(ctx, replyJob{trigger: trigger}, r)
 
 	case bot.EventOwn:
 		h.seq++
@@ -229,18 +229,24 @@ func (h *Handler) HandleEvent(ctx context.Context, ev bot.Event, r bot.Responder
 	}
 }
 
+// replyJob is a reply the gate has allowed.
+type replyJob struct {
+	trigger  Trigger
+	minDelay time.Duration // wait at least this long before reading the channel
+}
+
 // startReply launches a reply goroutine. h.mu must be held.
-func (h *Handler) startReply(ctx context.Context, trigger Trigger, r bot.Responder) {
+func (h *Handler) startReply(ctx context.Context, job replyJob, r bot.Responder) {
 	h.busy = true
 	rctx, cancel := context.WithCancel(ctx)
 	h.cancel = cancel
-	h.log.Info("preparing reply", "trigger", trigger)
-	go h.reply(ctx, rctx, trigger, r)
+	h.log.Info("preparing reply", "trigger", job.trigger)
+	go h.reply(ctx, rctx, job, r)
 }
 
 // reply prepares and sends one reply. parent is the bot's context, used to
 // start a queued follow-up reply; ctx is cancelled to abandon this reply.
-func (h *Handler) reply(parent, ctx context.Context, trigger Trigger, r bot.Responder) {
+func (h *Handler) reply(parent, ctx context.Context, job replyJob, r bot.Responder) {
 	defer h.finishReply(parent, ctx, r)
 
 	h.mu.Lock()
@@ -251,7 +257,7 @@ func (h *Handler) reply(parent, ctx context.Context, trigger Trigger, r bot.Resp
 	start := h.now()
 	// "Reading" time before answering; new lines may arrive meanwhile and
 	// are included in the prompt.
-	readDelay := time.Duration(float64(s.MinDelay) * (1 + 0.5*h.rand()))
+	readDelay := max(job.minDelay, time.Duration(float64(s.MinDelay)*(1+0.5*h.rand())))
 	if err := h.sleep(ctx, readDelay); err != nil {
 		return
 	}
@@ -263,11 +269,11 @@ func (h *Handler) reply(parent, ctx context.Context, trigger Trigger, r bot.Resp
 	}
 	h.mu.Unlock()
 
-	if s.Judge && (trigger == TriggerRandom || trigger == TriggerQuestion) && !h.judgeApproves(ctx, client, s, lines) {
+	if s.Judge && (job.trigger == TriggerRandom || job.trigger == TriggerQuestion) && !h.judgeApproves(ctx, client, s, lines) {
 		return
 	}
 
-	res, text, err := h.generate(ctx, client, s, ReplyMessages(PromptFrom(s), lines, trigger))
+	res, text, err := h.generate(ctx, client, s, ReplyMessages(PromptFrom(s), lines, job.trigger))
 	if err != nil {
 		h.recordError(err)
 		return
@@ -290,7 +296,8 @@ func (h *Handler) reply(parent, ctx context.Context, trigger Trigger, r bot.Resp
 }
 
 // finishReply ends a reply started by startReply, and starts a follow-up
-// reply if a wake word arrived after the lines this reply was based on.
+// reply if a wake word arrived after the lines this reply was based on and the
+// reply limits allow it.
 func (h *Handler) finishReply(parent, ctx context.Context, r bot.Responder) {
 	// Check before releasing our own context below, which cancels it.
 	abandoned := ctx.Err() != nil
@@ -303,9 +310,15 @@ func (h *Handler) finishReply(parent, ctx context.Context, r bot.Responder) {
 	}
 	queued := h.queuedSeq > h.seenSeq
 	h.queuedSeq = 0
-	if queued && !abandoned && parent.Err() == nil && h.settings.Enabled {
-		h.startReply(parent, TriggerWakeWord, r)
+	if !queued || abandoned || parent.Err() != nil {
+		return
 	}
+	trigger, wait, reason := h.gate.DecideQueued(&h.settings, h.now())
+	if trigger == TriggerNone {
+		h.log.Debug("not replying to the queued wake word", "reason", reason)
+		return
+	}
+	h.startReply(parent, replyJob{trigger: trigger, minDelay: wait}, r)
 }
 
 // judgeApproves asks the model whether replying to lines is a good idea.

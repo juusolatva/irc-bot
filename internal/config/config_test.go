@@ -91,12 +91,12 @@ func TestWarnsAboutReasoningOverride(t *testing.T) {
 reasoning = true
 [[llm.backend]]
 name = "lmstudio"
-base_url = "http://192.0.2.1:1234/v1"
+base_url = "https://192.0.2.1:1234/v1"
 model = "m"
 reasoning_effort = "none"
 [[llm.backend]]
 name = "other"
-base_url = "http://192.0.2.2:1234/v1"
+base_url = "https://192.0.2.2:1234/v1"
 model = "m"
 reasoning_effort = "low"
 `
@@ -106,6 +106,20 @@ reasoning_effort = "low"
 	}
 	if len(warnings) != 1 || !strings.Contains(warnings[0], "(lmstudio)") {
 		t.Errorf("warnings = %q", warnings)
+	}
+}
+
+func TestWarnsAboutShortTerms(t *testing.T) {
+	content := minimal + "\n[privacy]\nextra_terms = [\"Matti\", \"Xq\"]\n"
+	_, warnings, err := Load(writeConfig(t, content, 0o600))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "privacy.extra_terms") {
+		t.Fatalf("warnings = %q, want one about extra_terms", warnings)
+	}
+	if strings.Contains(warnings[0], "Xq") {
+		t.Errorf("the warning contains the protected term: %q", warnings[0])
 	}
 }
 

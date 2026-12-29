@@ -353,3 +353,20 @@ func TestCancelledCompleteKeepsBackendUp(t *testing.T) {
 		t.Errorf("after cancel: result = %+v, err = %v", res, err)
 	}
 }
+
+// A redirect must not carry the prompt or the API key anywhere else.
+func TestRedirectIsNotFollowed(t *testing.T) {
+	var followed atomic.Bool
+	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { followed.Store(true) }))
+	defer target.Close()
+	srv := httptest.NewServer(http.RedirectHandler(target.URL, http.StatusTemporaryRedirect))
+	defer srv.Close()
+
+	c := NewClient([]Backend{{Name: "a", BaseURL: srv.URL, Model: "m", APIKey: "k"}}, testOpts(), discard())
+	if _, err := c.Complete(context.Background(), nil); err == nil || !strings.Contains(err.Error(), "HTTP 307") {
+		t.Errorf("err = %v, want HTTP 307", err)
+	}
+	if followed.Load() {
+		t.Error("the redirect was followed")
+	}
+}

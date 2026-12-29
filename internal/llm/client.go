@@ -82,9 +82,15 @@ func NewClient(backends []Backend, opts Options, log *slog.Logger) *Client {
 		IdleConnTimeout:     5 * time.Minute,
 	}
 	return &Client{
-		backends:  backends,
-		opts:      opts,
-		http:      &http.Client{Transport: transport},
+		backends: backends,
+		opts:     opts,
+		http: &http.Client{
+			Transport: transport,
+			// A redirect would send the prompt, and on the same host the API
+			// key too, to an address the config never allowed (such as plain
+			// HTTP). The redirect response is reported as an error instead.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
 		log:       log,
 		downUntil: make(map[int]time.Time),
 		now:       time.Now,

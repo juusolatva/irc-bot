@@ -23,8 +23,10 @@ const (
 	PolicyOff    Policy = "off"    // allow nicks
 )
 
-// MinTermLen is the minimum length of an identity term. Shorter terms would
-// match ordinary words far too often.
+// MinTermLen is the length (in bytes) from which an identity term is also
+// found inside or next to other text. Shorter terms would match ordinary words
+// far too often, so they are matched only as whole words. Member nicks shorter
+// than this are not filtered at all.
 const MinTermLen = 3
 
 // Identity kinds of the bot's own nicks. These are found even inside longer
@@ -61,14 +63,14 @@ func NewScrubber(memberPolicy Policy, minNickLen int) *Scrubber {
 }
 
 // SetIdentity replaces the identity terms of one kind (e.g. "nick", "host").
-// Messages containing any identity term are always dropped. Empty terms and
-// terms shorter than MinTermLen are ignored.
+// Messages containing any identity term are always dropped. Empty terms are
+// ignored; terms shorter than MinTermLen match only as whole words.
 func (s *Scrubber) SetIdentity(kind string, terms ...string) {
 	var folded []foldedText
 	for _, t := range terms {
 		t = collapseSpace(stripInvisible(t)) // as the text it is compared with
 		t = strings.TrimPrefix(t, "~")       // IRC marks unverified usernames with ~
-		if len(t) < MinTermLen {
+		if t == "" {
 			continue
 		}
 		f := fold(t)
@@ -197,8 +199,11 @@ func longestFirst(terms []term) []term {
 }
 
 // identityTerm returns the term for an identity of the given kind. The
-// bot's own nicks match anywhere.
+// bot's own nicks match anywhere, unless they are very short.
 func identityTerm(kind string, text foldedText) term {
+	if len(text) < MinTermLen {
+		return term{text: text, short: true}
+	}
 	t := wordTerm(text)
 	t.anywhere = t.anywhere || kind == KindNick || kind == KindConfigNick
 	return t
