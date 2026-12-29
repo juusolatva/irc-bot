@@ -37,6 +37,8 @@ in layers:
    - any IPv4 or IPv6 address
    - any `extra_terms` from the config
 
+   Terms of one or two characters are matched only as whole words.
+
    Other members' nicks are dropped, redacted or allowed, depending on
    `member_nick_policy`. This includes people seen on the channel in the last
    24 hours. Nicks of four or more characters are also recognised with common

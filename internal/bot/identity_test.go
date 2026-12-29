@@ -14,8 +14,8 @@ import (
 )
 
 // systemTerms returns the machine's host name and the login name, without
-// those the privacy filter ignores as too short or blocks for another reason
-// (such as a login name equal to the test config's nick).
+// those the privacy filter blocks for another reason (such as a login name
+// equal to the test config's nick).
 func systemTerms(t *testing.T) []string {
 	t.Helper()
 	host, err := os.Hostname()
@@ -30,7 +30,7 @@ func systemTerms(t *testing.T) []string {
 	others := privacy.NewScrubber(cfg.Privacy.MemberNickPolicy, cfg.Privacy.MinNickLength)
 	others.SetIdentity("config", append(cfg.Privacy.ExtraTerms, cfg.Identity.Nick, cfg.Server.Host)...)
 	return slices.DeleteFunc([]string{host, u.Username}, func(s string) bool {
-		return len(s) < privacy.MinTermLen || others.Clean(s, nil).Dropped
+		return others.Clean(s, nil).Dropped
 	})
 }
 
@@ -50,8 +50,9 @@ func TestSystemIdentityIsProtected(t *testing.T) {
 				t.Errorf("protect=%v: term %d: Say = %v, want %v", protect, i, err, want)
 			}
 		}
-		// Too short to contain a protected term, whatever the machine's name.
-		if _, err := b.Say("no"); !errors.Is(err, ErrNotJoined) {
+		// No letters or digits: free of protected terms, whatever the machine's
+		// name.
+		if _, err := b.Say("?"); !errors.Is(err, ErrNotJoined) {
 			t.Errorf("protect=%v: ordinary text: Say = %v, want ErrNotJoined", protect, err)
 		}
 	}

@@ -27,7 +27,7 @@ func TestIdentityTermsDrop(t *testing.T) {
 	s.SetIdentity("nick", "Kahvi[bot]")
 	s.SetIdentity("host", "dsl-42.example-isp.fi")
 	s.SetIdentity("realname", "Matti Meikäläinen")
-	s.SetIdentity("user", "~kahvi", "ab") // "ab" is too short to be used
+	s.SetIdentity("user", "~kahvi")
 
 	drop := []string{
 		"olen kahvi{bot}",                     // rfc1459 case folding
@@ -44,12 +44,42 @@ func TestIdentityTermsDrop(t *testing.T) {
 
 	keep := []string{
 		"kahvila on kiva", // "kahvi" only as part of a longer word
-		"abc",             // short term ignored
 		"tämä on ihan tavallinen viesti",
 	}
 	for _, text := range keep {
 		if r := s.Clean(text, nil); r.Dropped {
 			t.Errorf("Clean(%q) dropped (%s), want kept", text, r.Reason)
+		}
+	}
+}
+
+// Terms shorter than MinTermLen are protected too, but only as whole words.
+func TestShortIdentityTerms(t *testing.T) {
+	s := NewScrubber(PolicyDrop, 3)
+	s.SetIdentity(KindNick, "Xq")
+	s.SetIdentity("extra", "ö", "", "~")
+
+	tests := []struct {
+		text, redacted string
+		drop           bool
+	}{
+		{"xq", "", true},
+		{"olen XQ, moi", "olen moi", true},
+		{"“xq”", "“”", true},
+		{"xq5", "5", true},
+		{"täällä ö asuu", "täällä asuu", true},
+		{"x\x02q", "", true},
+		{"exqs", "exqs", false},
+		{"xqä äxq", "xqä äxq", false},
+		{"hyöö öö työ", "hyöö öö työ", false},
+		{"tavallinen viesti", "tavallinen viesti", false},
+	}
+	for _, tt := range tests {
+		if r := s.Clean(tt.text, nil); r.Dropped != tt.drop {
+			t.Errorf("Clean(%q) = %+v, want dropped: %v", tt.text, r, tt.drop)
+		}
+		if got := s.Redact(tt.text, nil); got != tt.redacted {
+			t.Errorf("Redact(%q) = %q, want %q", tt.text, got, tt.redacted)
 		}
 	}
 }

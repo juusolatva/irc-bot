@@ -109,6 +109,20 @@ reasoning_effort = "low"
 	}
 }
 
+func TestWarnsAboutShortTerms(t *testing.T) {
+	content := minimal + "\n[privacy]\nextra_terms = [\"Matti\", \"Xq\"]\n"
+	_, warnings, err := Load(writeConfig(t, content, 0o600))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "privacy.extra_terms") {
+		t.Fatalf("warnings = %q, want one about extra_terms", warnings)
+	}
+	if strings.Contains(warnings[0], "Xq") {
+		t.Errorf("the warning contains the protected term: %q", warnings[0])
+	}
+}
+
 func TestWarnsAboutReadableSecrets(t *testing.T) {
 	content := strings.Replace(minimal, `name = "!chan"`, "name = \"!chan\"\nkey = \"k\"", 1)
 	_, warnings, err := Load(writeConfig(t, content, 0o644))

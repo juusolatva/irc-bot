@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"ircbot/internal/irc"
 )
@@ -55,6 +56,9 @@ type term struct {
 	// touch other ASCII letters, except for a Finnish ending. Digits and
 	// symbols are fine: "Pekka5" is not an ordinary word.
 	anywhere bool
+	// short terms must not touch any letter, ASCII or not: "ä" is not found
+	// in "hyvää".
+	short bool
 }
 
 // wordTerm matches nick-like terms as words and other terms (host names,
@@ -88,8 +92,8 @@ func (t term) matchAt(folded foldedText, start int) (end int, ok bool) {
 	if t.anywhere {
 		return end + n, true
 	}
-	wordStarts := start == 0 || !isLetter(folded[start-1])
-	return end + n, wordStarts && wordEnds
+	before, _ := utf8.DecodeLastRuneInString(string(folded[:start]))
+	return end + n, !t.joins(before) && wordEnds
 }
 
 // ending returns the length of the ending at the start of rest, and whether
@@ -100,7 +104,16 @@ func (t term) ending(rest foldedText) (int, bool) {
 			return len(m[1]), true
 		}
 	}
-	return 0, rest == "" || !isLetter(rest[0])
+	after, _ := utf8.DecodeRuneInString(string(rest))
+	return 0, !t.joins(after)
+}
+
+// joins reports whether r next to the term makes it part of a longer word.
+func (t term) joins(r rune) bool {
+	if t.short {
+		return unicode.IsLetter(r)
+	}
+	return isLetter(r)
 }
 
 func (t term) in(folded foldedText) bool {
@@ -129,7 +142,7 @@ func (t term) remove(text string) string {
 	return b.String()
 }
 
-func isLetter(c byte) bool {
+func isLetter(c rune) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }
 

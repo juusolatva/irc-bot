@@ -72,7 +72,8 @@ min_nick_length = 3
 # Also never say this machine's host name or your login name.
 protect_system_identity = true
 # Anything else the bot must never say, e.g. your real name or home town.
-# Messages containing any of these are dropped (case-insensitive).
+# Messages containing any of these are dropped (case-insensitive). Terms of one
+# or two characters match only as whole words.
 extra_terms = []
 
 [control]
