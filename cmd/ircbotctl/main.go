@@ -35,6 +35,7 @@ func main() {
 // run executes one command and returns the process exit code: 0 on success,
 // 1 when the command fails and 2 for invalid usage.
 func run(args []string, stdout, stderr io.Writer) int {
+	stdout, stderr = safeWriter{stdout}, safeWriter{stderr}
 	flags := flag.NewFlagSet("ircbotctl", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	configPath := flags.String("config", "", "read the socket path from this config file")
@@ -171,8 +172,19 @@ func printResult(w io.Writer, cmd string, raw json.RawMessage) error {
 	return nil
 }
 
+// rowPrinter returns a function that prints one "key: value" line. Line
+// breaks in the value are replaced, so it can't imitate other rows.
+func rowPrinter(w io.Writer) func(k string, v any) {
+	return func(k string, v any) {
+		value := strings.Join(strings.FieldsFunc(fmt.Sprint(v), isLineBreak), "; ")
+		fmt.Fprintf(w, "%-18s %s\n", k+":", value)
+	}
+}
+
+func isLineBreak(r rune) bool { return r == '\n' || r == '\r' }
+
 func printStatus(w io.Writer, st bot.Status) {
-	row := func(k string, v any) { fmt.Fprintf(w, "%-18s %v\n", k+":", v) }
+	row := rowPrinter(w)
 	row("connected", yesNo(st.Connected))
 	if st.Connected {
 		row("server", st.Server)
@@ -195,7 +207,7 @@ func printStatus(w io.Writer, st bot.Status) {
 }
 
 func printChatStatus(w io.Writer, st chat.Status) {
-	row := func(k string, v any) { fmt.Fprintf(w, "%-18s %v\n", k+":", v) }
+	row := rowPrinter(w)
 	fmt.Fprintln(w)
 	row("chat", onOff(st.Enabled))
 	row("model", st.Model)
