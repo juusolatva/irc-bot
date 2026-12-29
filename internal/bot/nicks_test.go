@@ -51,6 +51,7 @@ func TestMessagesBeforeNamesIgnored(t *testing.T) {
 	conn.Send(
 		":kahvibot!~t@h.test JOIN !ABCDEkahvi",
 		":Pekka!p@h PRIVMSG !ABCDEkahvi :Pekka ja liisa_ täällä",
+		":anonymous!anonymous@h.test PRIVMSG !ABCDEkahvi :liisa_ on täällä", // an ordinary user
 		":anonymous!anonymous@anonymous. PRIVMSG !ABCDEkahvi :nimetön viesti",
 		":irc.test 353 kahvibot = !ABCDEkahvi :kahvibot @Pekka +liisa_",
 		":irc.test 366 kahvibot !ABCDEkahvi :End of NAMES list",

@@ -536,8 +536,9 @@ func (b *Bot) onNames(c *irc.Client, channel, names string) {
 
 // isAnonymousSource reports whether a message comes through an IRCnet
 // anonymous (+a) channel, where every sender is "anonymous!anonymous@anonymous.".
+// The host matters: anyone can choose that nick and username.
 func isAnonymousSource(s irc.Source) bool {
-	return strings.EqualFold(s.Nick, "anonymous") && strings.EqualFold(s.User, "anonymous")
+	return strings.EqualFold(s.String(), "anonymous!anonymous@anonymous.")
 }
 
 func (b *Bot) onPrivmsg(c *irc.Client, src irc.Source, target, text string) {
