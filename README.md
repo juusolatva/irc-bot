@@ -91,17 +91,26 @@ The bot starts in **listen-only mode** (`bot.listen_only = true`): it logs
 what it would say without sending anything.
 
 To run the bot in the background as a systemd user service, see
-`contrib/ircbot.service`.
+`contrib/ircbot.service` (in release packages, `ircbot.service`).
 
 ## Running on another machine
 
-`make dist` builds a static linux/amd64 package (no Go needed on the target):
+[Releases](https://github.com/juusolatva/irc-bot/releases) have static
+packages for Linux (`linux-amd64`, `linux-arm64`) with `ircbot`, `ircbotctl`,
+the example config and the systemd unit; no Go is needed. Each package has its
+own `.sha256` file. Check a download and unpack it:
 
 ```sh
-make dist
-scp dist/ircbot-linux-amd64.tar.gz server:
-ssh server
-tar xzf ircbot-linux-amd64.tar.gz && cd ircbot-linux-amd64
+sha256sum -c ircbot-<version>-linux-amd64.tar.gz.sha256
+gh attestation verify ircbot-<version>-linux-amd64.tar.gz --repo juusolatva/irc-bot
+tar xzf ircbot-<version>-linux-amd64.tar.gz && cd ircbot-<version>-linux-amd64
+```
+
+To run unreleased code instead, `make dist` builds
+`dist/ircbot-linux-amd64.tar.gz` from the checkout; copy it to the machine and
+unpack it the same way. Then, in the unpacked directory:
+
+```sh
 cp config.example.toml config.toml && chmod 600 config.toml && $EDITOR config.toml
 tmux new -s ircbot
 ./ircbot -config config.toml 2>&1 | tee -a ircbot.log
