@@ -159,6 +159,32 @@ If the CodeScene MCP tools are available:
 - A pre-commit secret scanner may run. If it flags something, change the
   code. Don't add suppression markers.
 
+## Releases
+
+Pushing a tag and publishing a release are public: do either only when the
+user asks. Tag a commit on `main` whose CI passed:
+`git tag -s vX.Y.Z -m vX.Y.Z origin/main && git push origin vX.Y.Z`.
+
+- `workflows/release.yml` builds on a native runner per architecture (Linux
+  amd64 and arm64) with the latest stable Go. A package holds `ircbot`,
+  `ircbotctl`, `config.example.toml`, `ircbot.service`, `README.md` and
+  `LICENSE`. The workflow checks the version and commit in the unpacked
+  binaries and that the bot starts and answers `ircbotctl status`. It doesn't
+  run the test suite.
+- That start uses the example config with the IRC server replaced by a closed
+  local port and `warm_up` off. Keep it that way: CI must never contact real
+  IRC or LLM servers.
+- The release job then drafts a release with the packages, one
+  `<package>.sha256` file each (never a combined `SHA256SUMS`), build
+  provenance attestations and generated notes. A tag with a suffix
+  (`v0.2.0-rc.1`) is marked as a prerelease. The job holds write permissions,
+  so it must never run a built binary.
+- The tag must be signed with a key on the tagger's GitHub account, be on
+  `main` and be a full version. Go stamps the version from the tag, so v2 and
+  later first need a `/v2` module path in `go.mod`.
+- A failed run drafts nothing. Fix the cause and release the next version, or
+  delete the tag and tag again. Review a finished draft before publishing it.
+
 ## Backlog
 
 Status as of 2026-12-24: the repository is public on GitHub. `make check`
@@ -184,6 +210,8 @@ What runs, so changes keep it consistent:
 - `workflows/osv-scanner.yml`: OSV-Scanner on pushes, pull requests and
   weekly. Results go to GitHub code scanning; fork pull requests can't
   upload, but their scan still fails on findings.
+- `workflows/release.yml`: see "Releases" below. Pull requests that change it
+  run its builds and checks, not the release job.
 - `dependabot.yml`: Go modules and actions, weekly, 7-day cooldown.
 - `sonar-project.properties`: `internal/irctest` counts as test code.
 

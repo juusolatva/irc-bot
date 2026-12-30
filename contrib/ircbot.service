@@ -1,6 +1,7 @@
 # systemd user service for ircbot.
 #
-# Install:
+# Install (from a release package, skip "make build" and leave out the bin/
+# and contrib/ prefixes):
 #   make build
 #   install -Dm755 bin/ircbot ~/.local/bin/ircbot
 #   install -Dm755 bin/ircbotctl ~/.local/bin/ircbotctl
